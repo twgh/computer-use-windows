@@ -22,7 +22,7 @@
 
 1. `python scripts/set_version.py x.y.0`
 2. 在 `README.md`「更新日志」**最前面**追加倒序条目：`### x.y.0：中文一句摘要`，不写日期、不加 `v`、不插链接。
-3. `cd project && npm test` —— 8 阶段必须全绿；第一阶段 `npm run build` 会生成 `project/dist/cli.js`（tsc 单测产物 + esbuild 自包含单文件 bundle），`version sites` 阶段校验格式与七处一致性。**改过版本号必须重新构建**，否则 bundle 里的 `serverInfo.version` 还是旧值。
+3. `cd project && npm test` —— 9 阶段必须全绿；第一阶段 `npm run build` 会生成 `project/dist/cli.js`（tsc 单测产物 + esbuild 自包含单文件 bundle），`version sites` 阶段校验格式与七处一致性。**改过版本号必须重新构建**，否则 bundle 里的 `serverInfo.version` 还是旧值。
 4. `python scripts/package_skill.py -o %TEMP%/computer-use-windows-x.y.0.zip`，产物放系统临时目录，不留在仓库。打包脚本会校验 `dist/cli.js` 存在、与 `SKILL.md` 版本一致、且静态 import 全为 `node:*`；不满足直接拒绝出包。
 5. 中文单行 commit：`x.y.0：摘要`。
 6. **不 push、不打 tag、不建 Release**；仓库无 release workflow，等维护者确认。
@@ -44,12 +44,13 @@
 - `process.env` 是 server 进程启动时从 MCP 配置 `env` 继承的副本。**改任何配置都必须重启 server**（MCP 页面关掉再打开 / 点「重新连接」，或直接重启客户端，都会新建 server 进程；面向用户的提示两种都要给，因为用户可能找不到 MCP 页面入口）；文档和注释里不许再写"无需重启 / 改动即时生效"。
 - 启动后锁死（模块加载时求值一次）：`COMPUTER_USE_ENABLED`、`COMPUTER_USE_COORDINATE_MODE`、`COMPUTER_USE_DEBUG`、`COMPUTER_USE_LOCK_IDLE_SECS`。
 - 每次工具调用重读：`COMPUTER_USE_PIXEL_VALIDATION`、`COMPUTER_USE_CLIPBOARD_PASTE`、`COMPUTER_USE_CLIPBOARD_GUARD`、`COMPUTER_USE_MOUSE_ANIMATION`、`COMPUTER_USE_FOCUS_BEFORE_ACTION`、`COMPUTER_USE_AUTO_TARGET_DISPLAY`。
+- CLI 子命令每次读授权状态时重读：`COMPUTER_USE_GRANT_FILE`（grants.json 路径覆盖）、`COMPUTER_USE_GRANT_TTL_SECS`（CLI 授权过期时长，`0` 禁用过期）。
 - 每次截图重读：`COMPUTER_USE_COORD_GRID`、`COMPUTER_USE_IMAGE_MAX_PX`、`COMPUTER_USE_IMAGE_MAX_TOKENS`。
 - "每次重读"只表示没缓存成模块常量；普通用法改不到运行中进程的 env，所以仍要重启。
 
 ## 五、测试与文件
 
-- 发版前 `npm test` 8 阶段必须全绿；任何代码改动都要跑。
+- 发版前 `npm test` 9 阶段必须全绿；任何代码改动都要跑。
 - 测试只放 `scripts/tests/`；临时产物（截图、裁剪图、zip、日志）一律写系统 `%TEMP%`，**禁止在 skill / project 目录内落盘**，用完删除。
 - 测试不注入鼠标 / 键盘输入、不动用户窗口；需要输入的地方打桩。
 - 新增断言要对应一个真实 bug；修 bug 时想清楚"哪条断言本来能拦住它"。

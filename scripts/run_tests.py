@@ -15,6 +15,7 @@ Layout:
     scripts/tests/test_windows_helper.py   pure logic in the Python helper
     scripts/tests/units.test.mjs           pure logic in the vendored TS layer
     scripts/tests/stdio.test.mjs           real MCP handshake over stdio
+    scripts/tests/cli.test.mjs             the `call` subcommand end to end
 """
 
 from __future__ import annotations
@@ -30,6 +31,7 @@ VENV_PY = ROOT / "project" / ".runtime" / "venv" / "Scripts" / "python.exe"
 NODE_TESTS = [
     ROOT / "scripts" / "tests" / "units.test.mjs",
     ROOT / "scripts" / "tests" / "stdio.test.mjs",
+    ROOT / "scripts" / "tests" / "cli.test.mjs",
 ]
 
 
@@ -77,6 +79,16 @@ def stages(quick: bool) -> list[tuple[str, list[str], str]]:
             (
                 "MCP stdio integration",
                 ["node", "--test", str(NODE_TESTS[1])],
+                ".",
+            )
+        )
+        # The CLI stage spawns short-lived processes that take the desktop
+        # lock (screenshot cases) and redirect grant state to %TEMP% — same
+        # skip-on-conflict contract as the stdio stage.
+        out.append(
+            (
+                "CLI call subcommand",
+                ["node", "--test", str(NODE_TESTS[2])],
                 ".",
             )
         )

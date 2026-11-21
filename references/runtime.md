@@ -26,6 +26,7 @@ project/runtime/requirements.txt   # venv 自举的依赖指纹
 | `project/.runtime/venv/` | 自举出的 Python 虚拟环境 | 首次真正调用工具时创建 |
 | `project/.runtime/requirements.sha256` | `requirements.txt` 的 SHA-256 记录 | 与当前文件不一致才重装依赖 |
 | `%USERPROFILE%\.computer-use-windows\computer-use.lock` | 会话锁（JSON：`{sessionId, pid, lastHeartbeat}`） | `O_EXCL` 独占创建；持有进程退出后自动回收；心跳超过空闲阈值后可被其他会话接管 |
+| `%USERPROFILE%\.computer-use-windows\grants.json` | CLI 子命令的授权状态（JSON：`{version, grantedAt, apps, flags}`） | 仅 CLI 的 `request_access` 成功后写入（临时文件 + 原子 rename），下一次 CLI 进程启动时读入；默认 30 分钟过期。MCP 会话的白名单是会话级的，不用这个文件。路径可用 `COMPUTER_USE_GRANT_FILE` 覆盖 |
 | `%TEMP%\computer-use-windows\` | `save_to_disk: true` 保存的截图 | 仅在显式请求落盘时写入，文件名 `<screenshot\|zoom>-<时间戳>-<序号>.jpg` |
 
 除此之外 runtime 不写任何文件：日志只写 stderr，截图默认以 MCP image content 返回。落盘目录刻意不在 skill / project 树内 —— `.runtime/` 只留给自举 venv。
@@ -61,6 +62,32 @@ project/runtime/requirements.txt   # venv 自举的依赖指纹
 | `COMPUTER_USE_COORD_GRID` | `1` 开启 | **关闭** | 可选：全屏截图叠加淡坐标网格与像素标签；默认关闭以保持图像干净，`normalized_0_100` 模式始终不画 |
 
 `COMPUTER_USE_COORD_GRID` 由 `getCoordinateGridEnabled()` 在**每次截图**时读取并随 payload 下发给 helper；其余子开关由 `getChicagoSubGates()` 在每次调用时读取。这些读取都落在进程自己的 `process.env` 上，改 MCP 配置后仍需重启 server（见上文「环境变量的生效边界」）。
+
+### CLI 子命令
+
+`project/dist/cli.js call <tool>` 是只读逃生舱：客户端没有 MCP、但有 shell 时，用它看一眼屏幕、启动应用、排查 server 问题。只开放 5 个工具，白名单硬编码在入口层；点击 / 键盘 / 批处理等输入类工具直接拒绝，不进入 runtime：
+
+```bash
+node <skill目录>/project/dist/cli.js call request_access --apps Notepad --reason "inspect screen"
+node <skill目录>/project/dist/cli.js call screenshot --save-to-disk
+node <skill目录>/project/dist/cli.js call list_granted_applications
+node <skill目录>/project/dist/cli.js call cursor_position
+node <skill目录>/project/dist/cli.js call open_application --app Notepad
+```
+
+与 MCP 路径的行为差异：
+
+- stdout 是单行 JSON 信封 `{"isError":…,"content":[…]}`：text 块原样保留、末块恒为 `[COORD FRAME]`；图像块被丢弃并替换为一条说明文本。**截图必须 `--save-to-disk`** 才能得到可打开的 JPG 绝对路径 —— CLI 不打印图像数据，能否把图送回模型取决于客户端能否读本地图片。
+- 工具级错误信封原样输出、退出码 1；用法 / 参数错误走 stderr，stdout 保持空。
+- `request_access` 成功后授权写入 grants.json（见上文「数据落点」），下一次 CLI 进程启动时读入做种子。每次调用都是独立进程，桌面锁在进程结束时主动归还；与 MCP server 并发时由锁裁决，CLI 不排队。
+- 坐标锚点不跨进程持久化：无截图 blob 时 `cursor_position` 返回逻辑点（不是截图像素），是文档化的降级行为。
+
+每次读取授权状态时读下表两个变量：
+
+| 变量 | 取值 | 默认 | 作用 |
+| --- | --- | --- | --- |
+| `COMPUTER_USE_GRANT_FILE` | 文件路径 | `~/.computer-use-windows/grants.json` | 授权状态文件的位置；测试用它把状态隔离到 `%TEMP%`，用户可借此重定向 |
+| `COMPUTER_USE_GRANT_TTL_SECS` | 非负整数 | `1800` | 授权过期时长（秒），`0` 表示永不过期（仅供排障）；非法取值回退默认值并打 warn |
 
 ### 图像预算
 

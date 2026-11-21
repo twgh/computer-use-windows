@@ -1,4 +1,4 @@
-# Windows 电脑使用 Skill 0.8.0
+# Windows 电脑使用 Skill 0.9.0
 
 ## 安装方式
 
@@ -58,6 +58,25 @@
 
 完整参数说明见 `references/tools.md`。
 
+## 无 MCP 时的 CLI 排障路径
+
+客户端没有 MCP、但有 shell 时，同一个 bundle 提供一个**只读**逃生舱，用于看一眼屏幕、启动应用、排查 server 问题。它不是 MCP 的等价替代，不承担日常操作，点击 / 键盘 / 批处理一律在入口层直接拒绝（白名单之外的任何工具名都不会进入 runtime）：
+
+```bash
+node <skill目录>/project/dist/cli.js call request_access --apps Notepad --reason "inspect screen"
+node <skill目录>/project/dist/cli.js call screenshot --save-to-disk
+node <skill目录>/project/dist/cli.js call list_granted_applications
+node <skill目录>/project/dist/cli.js call cursor_position
+node <skill目录>/project/dist/cli.js call open_application --app Notepad
+```
+
+要点：
+
+- stdout 是单行 JSON 信封 `{"isError":…,"content":[…]}`，text 块原样保留、末块恒为 `[COORD FRAME]`；图像块被丢弃（替换为一条说明文本），**截图必须带 `--save-to-disk`** 才能得到一份可打开的 JPG 绝对路径 —— 能否把图送回模型取决于客户端能否读本地图片。工具级错误信封原样输出且退出码为 1；用法 / 参数错误走 stderr，stdout 保持空。
+- `request_access` 的授权写入 `%USERPROFILE%\.computer-use-windows\grants.json`（与锁文件同目录），供下一次 CLI 进程读取，默认 30 分钟过期（`COMPUTER_USE_GRANT_TTL_SECS=0` 关闭过期）。MCP 会话的白名单是会话级的，不受这个文件影响。
+- 坐标锚点不跨进程持久化：`cursor_position` 没有截图锚点时返回逻辑点（不是截图像素），这是文档化的降级行为。
+- 每次调用都是独立进程，桌面锁在进程结束时主动归还；与 MCP server 并发时谁先谁后由锁决定，冲突时返回 `cu_lock_held` 文本，CLI 不排队。
+
 ## Windows 实机验证结果
 
 以下已在真实 Windows 机器上端到端验证通过：
@@ -75,8 +94,8 @@
 一个入口跑完全部检查，任一步失败即退出码非零，可直接挂到发布前：
 
 ```bash
-python scripts/run_tests.py            # 全部 8 个阶段，约 7 秒
-python scripts/run_tests.py --quick    # 跳过 stdio 集成测试（不碰桌面锁）
+python scripts/run_tests.py            # 全部 9 个阶段，约 15 秒
+python scripts/run_tests.py --quick    # 跳过 stdio 与 CLI 两个集成测试（不碰桌面锁）
 python scripts/run_tests.py --list     # 列出阶段与实际命令
 cd project && npm test                 # 等价入口
 ```
@@ -86,12 +105,13 @@ CI 跑的就是同一个入口：`.github/workflows/test.yml`，`windows-latest`
 | 阶段 | 覆盖 |
 | --- | --- |
 | build / typecheck | `tsc` 编译与类型检查 |
-| skill structure | `validate_skill.py` —— SKILL.md 结构与引用完整性 |
+| skill structure | `validate_skill.py` —— SKILL.md 结构与引用完整性，且随包文档不点名仓库侧文件（`README.md` 等不随 zip 分发，点名即死链） |
 | version sites | 七处版本号一致且格式为 `x.y.0`（五处声明 + `package-lock.json` 两处，`set_version.py --check`） |
 | package allowlist | 打包顶层白名单：只收 `SKILL.md` / `references/` / `project/`，拒收 `.github` 等开发期文件 |
 | helper unit tests | Python helper 纯逻辑：滚轮量换算、注册表路径展开、抢焦点不抛异常、窗口聚焦三态、坐标网格绘制与开关透传 |
 | TS layer unit tests | `resolveGrantedApp` 逐级解析、terminal / browser 分类、坐标帧校验、`scaleCoord` 与 `scaleFactor` 解耦 |
 | MCP stdio integration | 真实起 server 走 `initialize`、`tools/list`、门控错误文本与每轮 `[COORD FRAME]` 提醒 |
+| CLI call subcommand | `call` 子命令端到端：入口层拒绝输入工具、信封与退出码、跨进程授权链路（授权 → 落盘 → 下一进程可读）、TTL 过期、`screenshot --save-to-disk` 出真路径且 stdout 无 base64 |
 
 写测试的三条规矩：
 
@@ -168,6 +188,8 @@ flowchart LR
 | `COMPUTER_USE_COORDINATE_MODE` | `pixels` \| `normalized_0_100` | `pixels` | 坐标语义 |
 | `COMPUTER_USE_DEBUG` | `1` 开启 | 关闭 | 调试日志输出到 stderr |
 | `COMPUTER_USE_LOCK_IDLE_SECS` | 非负整数 | `300` | 会话锁空闲接管阈值（秒）；持有者闲置超过该时长后其他会话可接管，`0` 禁用接管 |
+| `COMPUTER_USE_GRANT_FILE` | 文件路径 | `~/.computer-use-windows/grants.json` | CLI 子命令授权状态的存放位置（测试用 `%TEMP%` 下的路径隔离真实状态） |
+| `COMPUTER_USE_GRANT_TTL_SECS` | 非负整数 | `1800` | CLI 授权文件的过期时长（秒），`0` 表示永不过期（仅供排障） |
 
 前两项在进程启动时读取一次，改动后需重启 server —— 在 MCP 页面关掉再打开该 server（或点「重新连接」），找不到入口就重启客户端，两者都会新建进程。完整变量表（含子开关）见 `references/runtime.md`。
 
@@ -216,6 +238,15 @@ Windows 不像 macOS 那样需要 Accessibility / Screen Recording 授权弹窗�
 - 截图分辨率由消费方模型的输入预算决定（长边 1568px，且 `ceil(w/28)×ceil(h/28) ≤ 1568`）。2560x1600 的屏实际得到 1389x868，因此小字号文本要配合 `zoom` 阅读。可用 `COMPUTER_USE_IMAGE_MAX_PX` / `COMPUTER_USE_IMAGE_MAX_TOKENS` 调整，但请先读 [0.4.0：图像预算可配置](#0.4.0：图像预算可配置) 一节的前提说明。**这些数字是运行者侧实现细节，不是给模型的换算依据**：模型只把截图图像上读到的像素原样传回，server 完成映射，每个工具结果都会用 `[COORD FRAME]` 提醒这一点。截图默认保持干净（适合 UI 开发 / 视觉审查）；需要精确定位时可设 `COMPUTER_USE_COORD_GRID=1` 叠加淡坐标网格，标签数字就是该传的图像像素坐标。
 
 ## 更新日志
+
+### 0.9.0：新增 CLI 只读子命令，无 MCP 的客户端也能截图排障
+
+- **`call` 子命令（5 个只读工具）。** `node project/dist/cli.js call <tool>` 覆盖 `request_access` / `screenshot` / `list_granted_applications` / `cursor_position` / `open_application`，给「客户端没有 MCP、但有 shell」的环境留一条窄口子。点击、键盘、批处理等输入类工具在入口层直接拒绝，白名单硬编码不随 MCP 工具清单自动扩展 —— 这是刻意防误开，不是遗漏。
+- **跨进程授权状态 `grants.json`。** CLI 每次调用都是独立进程，`request_access` 成功后把合并后的白名单原子写入 `~/.computer-use-windows/grants.json`（临时文件 + rename），下一次 CLI 进程启动时读入做种子；默认 30 分钟过期，`COMPUTER_USE_GRANT_TTL_SECS=0` 关闭，`COMPUTER_USE_GRANT_FILE` 可重定向路径（测试用它把状态隔离进 `%TEMP%`）。MCP 会话白名单仍是会话级，不受影响。
+- **stdout 为单行 JSON 信封。** `{"isError":…,"content":[…]}`，text 块原样保留、末块恒为 `[COORD FRAME]`；图像块被 CLI 丢弃并换成说明文本（runtime 的 `finalizeToolResult` 只剥闭包载荷，MCP 客户端看图走的 content image 块只有 MCP 路径需要），所以截图必须 `--save-to-disk` 才能拿到可打开的 JPG 路径。工具级错误保留信封 + 退出码 1；用法 / 参数错误走 stderr，stdout 空。
+- **坐标锚点刻意不持久化。** 无截图 blob 时 `cursor_position` 退化为逻辑点，是文档化的降级行为；只持久化尺寸会引入陈旧帧失败模式，收益为零。
+- **测试流水线第 9 阶段 `cli.test.mjs`。** 端到端覆盖入口层拒绝、信封与退出码、跨进程授权链路、TTL 过期、`screenshot --save-to-disk` 出真 JPEG 路径且 stdout 无 base64；桌面锁冲突时跳过不失败，授权状态经 `COMPUTER_USE_GRANT_FILE` 隔离到 `%TEMP%`。
+- **分发文档自包含断言。** `validate_skill.py` 新增检查：`SKILL.md` 与 `references/*.md` 不得点名 `README.md` / `ARCHITECTURE.md` / `AGENTS.md` / `LICENSE` —— 这些文件被打包白名单排除，随包文档里点名就是用户机器上的死链。CLI 用法已内联进 `references/runtime.md`「CLI 子命令」，排障指引只指向随包文件；入口与触发条件写在 `SKILL.md`「MCP 确实接不通时的只读逃生舱」（并从自检分支直接指过去），加载技能即可见 —— `references/` 是按需加载，只写在那里 agent 未必翻得到。原「不要自己起进程绕过」一节写于该子命令存在之前，已同步划清边界：禁止的是手动起 server 进程冒充 MCP，例外是只读逃生舱。
 
 ### 0.8.0：分发文档瘦身，SKILL.md 标题随版本同步，CI 打包冒烟
 

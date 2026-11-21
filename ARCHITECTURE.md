@@ -2,7 +2,7 @@
 
 本文件写给**改这个仓库的人**：代码分几层、调用怎么走、哪些不变式不能破。它不随技能分发 —— `package_skill.py` 的顶层白名单只收 `SKILL.md`、`references/`、`project/`。
 
-维护者内容刻意不写进 `references/`：那几份文件会随 zip 装到用户机器上，而安装目录里没有源码，任何指向 `project/src/...` 的定位对读者都是死链。
+维护者内容刻意不写进 `references/`：那几份文件会随 zip 装到用户机器上，而安装目录里没有源码，任何指向 `project/src/...` 的定位对读者都是死链。反过来，随包文档也不得点名仓库侧文件（`README.md` / `ARCHITECTURE.md` / `AGENTS.md` / `LICENSE`，打包白名单一律排除）—— 0.9.0 开发中就把「见仓库 README」写进了两个 references 文件，`validate_skill.py` 的自包含断言由此而来。
 
 ## 文档分工
 
@@ -18,8 +18,9 @@
 
 ```text
 project/src/
-  cli.ts                    # 进程入口：runServer()，异常写 stderr 后 exit(1)
-  runtime.ts                # 传输无关门面：装配 adapter / session / 工具清单，绑定唯一 dispatcher
+  cli.ts                    # 进程入口：call 子命令 → runCliCall()，否则 runServer()；异常写 stderr 后 exit(1)
+  cliCall.ts                # CLI 只读子命令：白名单 / argv 解析 / JSON 信封序列化 / 退出码
+  runtime.ts                # 传输无关门面：装配 adapter / session / 工具清单，绑定唯一 dispatcher，可注入授权种子
   server.ts                 # MCP 接线：把 runtime.invokeRaw 交给 server 工厂
   session.ts                # 会话状态（白名单、flag、显示器、截图 dims）与锁回调
   lib/                      # log / errors / execFileNoThrow / sleep / withResolvers
@@ -32,6 +33,7 @@ project/src/
     windowApps.ts           # 当前有可见窗口的进程（Store 应用的唯一可读来源）
     imageSave.ts            # save_to_disk 落盘
     computerUseLock.ts      # 跨进程会话锁（O_EXCL + 心跳 + 空闲接管）
+    grantStore.ts           # CLI 授权状态 grants.json（读 / 写 / TTL / 原子 rename）
     common.ts               # 共享常量（serverName 等）
   vendor/computer-use-mcp/  # 平台无关的工具与门控框架
     mcpServer.ts            # MCP server 工厂 + bindSessionContext
@@ -81,6 +83,22 @@ runtime.invoke(name, args)
        └─ finalizeToolResult()  # 剥掉截图 blob + 追加同一条 [COORD FRAME]
 ```
 
+CLI 只读入口（无 MCP 客户端、只有 shell 的排障场景）：
+
+```text
+cli.ts 的 call 分支
+  └─ cliCall.runCliCall(argv)
+       ├─ 白名单解析             # 5 个只读工具；输入类工具在此拒绝，不建 runtime
+       ├─ grantStore.loadGrantSeed()   # 读 grants.json（TTL 过期 → 空白名单）
+       ├─ runtime.createComputerUseRuntime(seed)
+       ├─ runtime.invoke(name, args)
+       │    └─ 成功的 request_access → grantStore.saveGrantSeed()  # 原子覆盖写
+       ├─ finally: releaseComputerUseLock()   # 短进程主动归还，幂等
+       └─ stdout 单行 JSON 信封   # text 块原样、image 块丢弃、末块 [COORD FRAME]
+```
+
+CLI 只开放 5 个无输入工具（`request_access` / `screenshot` / `list_granted_applications` / `cursor_position` / `open_application`），白名单硬编码在 `cliCall.ts`，MCP 增工具时**不会**自动跟着变 —— 防止输入类工具被误开是刻意的。它与 MCP 的另两处结构差异：授权白名单经 `grants.json` 跨进程存活（MCP 是会话级），图像 content 块由 CLI 序列化时丢弃（MCP 靠它传图给客户端）。
+
 `createComputerUseMcpServer` 的第 5 个参数 `dispatch` 优先于 `context`：传了它就不会再 `bindSessionContext` 一次。
 
 ## Windows 适配要点
@@ -116,6 +134,7 @@ runtime.invoke(name, args)
 | 坐标换算只有一处 | `toolCalls.ts` 的 `scaleCoord` | 二次换算，落点随模型当时「相信」的比例来回漂 |
 | 每次返回末尾追加 `[COORD FRAME]`，且不改 `content[0]` | `mcpServer.ts` + `runtime.ts` | 长会话漂移；或破坏 `computer_batch` 依赖的 `content[0]` 单行 JSON |
 | 门控全部早于 executor | `toolCalls.ts` 的 `handleToolCall` | 未授权输入被执行 |
+| CLI 白名单在入口层拒绝，先于 runtime | `cliCall.ts` 的 `parseCallArgv` | 点击 / 键盘类工具从 shell 被执行 |
 | `project/dist/cli.js` 是自包含 bundle | `package_skill.py` 的 `validate_bundle_entry` | 自动升级只覆盖 zip 内文件，旧编译产物会一直跑 |
 | 分发白名单 | `package_skill.py` 的 `TOP_LEVEL_ENTRIES` / `PROJECT_RUNTIME_ENTRIES` | 开发期文件混进包（`.github/workflows/test.yml` 就这样进过归档） |
 

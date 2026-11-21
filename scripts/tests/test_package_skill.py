@@ -16,6 +16,12 @@ ship even though the entry is a self-contained bundle. Those files have no
 runtime use at all, and an in-place upgrade would leave stale sources lying
 around next to a newer executable. project/ now has an exact runtime allowlist.
 
+The fourth regression lives in validate_skill.py: SKILL.md and references/ are
+the only prose that ships, and 0.9.0 put "see the repository README.md" into
+two references files — a dead link on every installed skill, since README.md is
+excluded from the zip. Distributed documents must be self-contained or point at
+each other only.
+
 The temporary tree lives in the system temp dir and is removed automatically.
 """
 
@@ -28,6 +34,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 PACKAGE_SCRIPT = ROOT / "scripts" / "package_skill.py"
+VALIDATE_SCRIPT = ROOT / "scripts" / "validate_skill.py"
 
 
 def load_packager():
@@ -39,7 +46,17 @@ def load_packager():
     return mod
 
 
+def load_validator():
+    spec = importlib.util.spec_from_file_location(
+        "validate_skill_under_test", VALIDATE_SCRIPT
+    )
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 ps = load_packager()
+vs = load_validator()
 
 
 class TestPackageAllowlist(unittest.TestCase):
@@ -191,6 +208,71 @@ class TestPackageAllowlist(unittest.TestCase):
         # `npm test` builds first. This is the gate that stops a release whose
         # zip would ship a stale or non-self-contained entry.
         self.assertEqual(ps.validate_bundle_entry(ROOT), [])
+
+
+class TestDistributedDocsSelfContained(unittest.TestCase):
+    """SKILL.md + references/ are the only prose in the zip; pointers from
+    them at repository-only files are dead links on the installed skill."""
+
+    def make_skill(self, root: Path, references: dict[str, str], skill_body: str = "") -> Path:
+        skill = root / "cu-test-skill"
+        (skill / "references").mkdir(parents=True)
+        (skill / "SKILL.md").write_text(
+            "---\n"
+            "name: cu-test-skill\n"
+            "description: test skill for the self-containment check\n"
+            "---\n\n"
+            f"{skill_body}\n",
+            encoding="utf-8",
+        )
+        for name, text in references.items():
+            (skill / "references" / name).write_text(text, encoding="utf-8")
+        return skill
+
+    def test_mention_of_repo_only_file_is_flagged(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            skill = self.make_skill(
+                Path(tmp),
+                {"runtime.md": "用法详见仓库 `README.md` 一节。\n"},
+            )
+            errors = vs.validate_skill(skill)
+        self.assertTrue(
+            any("README.md" in e and "never ships" in e for e in errors),
+            f"expected a repo-only mention error, got: {errors}",
+        )
+
+    def test_mention_in_skill_md_itself_is_flagged(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            skill = self.make_skill(
+                Path(tmp),
+                {},
+                skill_body="架构说明见 `ARCHITECTURE.md`。",
+            )
+            errors = vs.validate_skill(skill)
+        self.assertTrue(
+            any("ARCHITECTURE.md" in e and "never ships" in e for e in errors),
+            f"expected a repo-only mention error, got: {errors}",
+        )
+
+    def test_self_contained_docs_pass(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            skill = self.make_skill(
+                Path(tmp),
+                {"runtime.md": "完整用法见 `references/tools.md`。\n"},
+            )
+            errors = vs.validate_skill(skill)
+        self.assertEqual(errors, [])
+
+    def test_repository_docs_are_self_contained(self):
+        # The exact 0.9.0 regression: two references files said "see the
+        # repository README.md", which reads fine in the repo and breaks on
+        # the installed skill.
+        errors = vs.validate_skill(ROOT)
+        self.assertEqual(
+            [e for e in errors if "never ships" in e],
+            [],
+            f"repository distributed docs mention repo-only files: {errors}",
+        )
 
 
 if __name__ == "__main__":

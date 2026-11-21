@@ -1,6 +1,6 @@
 ---
 name: computer-use-windows
-version: 0.8.0
+version: 0.9.0
 description: Windows 电脑使用能力：截图（多显示器 / 混合 DPI / 区域放大）、鼠标点击与拖拽、键盘输入与组合键、应用启动与前台切换、剪贴板读写、窗口与显示器映射。自带独立 MCP server 与 Python runtime，首次运行自动完成初始化，不含宿主应用的私有模块，也不捆绑第三方应用资源，可接入各类支持 MCP 的 agent 客户端。本技能适用于需要在 Windows 上操作用户桌面（截屏、点击、输入文字、按快捷键、启动或切换应用、读取剪贴板、多屏操作）的任务。
 agent_created: false
 tags:
@@ -11,7 +11,7 @@ tags:
   - mcp
 ---
 
-# Windows 电脑使用 Skill 0.8.0
+# Windows 电脑使用 Skill 0.9.0
 
 ## 前置检查：MCP 是否接通
 
@@ -20,7 +20,7 @@ tags:
 **先自检**：当前可用工具里有没有 `request_access` 和 `screenshot`。
 
 - 有 → 跳过本章，按「三、核心工作流」继续。
-- 没有 → **不要调用本 skill 的任何工具，也不要开始工作流**。注册完成且会话工具目录同步之前，调用必然失败；同步时机因客户端而异，见「没有工具时的自助接入」第 4 步。
+- 没有 → **不要调用本 skill 的任何工具，也不要开始工作流**。注册完成且会话工具目录同步之前，调用必然失败；同步时机因客户端而异，见「没有工具时的自助接入」第 4 步。自助接入也走不通时，见「MCP 确实接不通时的只读逃生舱」。
 
 ### 没有工具时的自助接入
 
@@ -42,7 +42,24 @@ tags:
 
 ### 不要自己起进程绕过
 
-不要用 `node project/dist/cli.js` 起一个进程来代替 MCP 注册：工具列表由客户端决定，agent 无法动态给自己加工具；授权清单、截图坐标锚点、会话锁都保存在**长驻 server 进程内**，一次性进程会让后续动作因缺少截图锚点被拒绝，截图作为图像内容也无法通过命令输出回到模型。
+不要用 `node project/dist/cli.js` 起一个进程来代替 MCP 注册：工具列表由客户端决定，agent 无法动态给自己加工具；授权清单、截图坐标锚点、会话锁都保存在**长驻 server 进程内**，一次性进程会让后续动作因缺少截图锚点被拒绝，截图作为图像内容也无法通过命令输出回到模型。唯一例外是下一节的只读逃生舱：`call` 子命令不冒充 MCP server、只做单次只读调用，也不能给会话添加任何工具。
+
+### MCP 确实接不通时的只读逃生舱
+
+自助接入走不通（客户端不支持 MCP 配置、或用户明确不接）而当前又急需看一眼屏幕 / 启动应用 / 排查 server 时，`project/dist/cli.js` 的只读子命令可用 shell 直接调用：
+
+```bash
+node <skill目录>/project/dist/cli.js call request_access --apps Notepad --reason "inspect screen"
+node <skill目录>/project/dist/cli.js call screenshot --save-to-disk
+node <skill目录>/project/dist/cli.js call list_granted_applications
+node <skill目录>/project/dist/cli.js call cursor_position
+node <skill目录>/project/dist/cli.js call open_application --app Notepad
+```
+
+- 只开放这 5 个工具，白名单硬编码在入口层；点击 / 键盘 / 滚动 / 批处理等输入类工具直接拒绝。**这是排障逃生舱，不是 MCP 的等价替代**，不要用它执行日常操作工作流。
+- 截图必须 `--save-to-disk`：stdout 是单行 JSON 信封（text 块 + 末尾 `[COORD FRAME]`），不含图像数据；只有落盘的 JPG 绝对路径能交给用户或可读图的客户端打开。
+- `cursor_position` 无截图锚点时返回逻辑点（不是截图像素）；授权跨进程保存在 `~/.computer-use-windows/grants.json`（默认 30 分钟过期），每次调用都是独立进程，桌面锁在进程结束时归还。
+- 完整参数、行为差异与环境变量见 `references/runtime.md`「CLI 子命令」。
 
 ## 零、坐标：全程只有一条规则
 
@@ -196,5 +213,5 @@ Python 侧无需手动准备，首次调用工具时自动自举。
 ## 九、参考文件
 
 - `references/tools.md` —— 25 个 MCP 工具的完整参数与返回结构、`computer_batch` 动作 schema、错误码表。
-- `references/runtime.md` —— 全部环境变量、Python helper 子命令、venv 自举机制、目录结构与数据落点。
+- `references/runtime.md` —— 全部环境变量、CLI 只读子命令、Python helper 子命令、venv 自举机制、目录结构与数据落点。
 - `references/troubleshooting.md` —— 构建 / 自举 / 输入 / 多屏 / 提权等常见故障的定位与处置。

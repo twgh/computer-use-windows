@@ -30,7 +30,7 @@ import { filterAppsForDescription } from './computer-use/appNames.js'
 import { getComputerUseHostAdapter } from './computer-use/hostAdapter.js'
 import { getChicagoCoordinateMode } from './computer-use/gates.js'
 import { listWindowApps } from './computer-use/windowApps.js'
-import { createSessionContext } from './session.js'
+import { createSessionContext, type SessionSeed } from './session.js'
 
 /**
  * What a host can render directly: the screenshot blob is gone and the
@@ -113,10 +113,15 @@ export function finalizeToolResult(
   }
 }
 
-export async function createComputerUseRuntime(): Promise<ComputerUseRuntime> {
+/**
+ * `seed` lets the CLI entry start from grants a previous CLI process
+ * persisted (`grantStore.ts`). Undefined → the usual empty, session-scoped
+ * state, so the MCP and in-process hosts are unaffected.
+ */
+export async function createComputerUseRuntime(seed?: SessionSeed): Promise<ComputerUseRuntime> {
   const adapter = getComputerUseHostAdapter()
   const coordinateMode = getChicagoCoordinateMode()
-  const context = createSessionContext()
+  const context = createSessionContext(seed)
   // Enumerate BEFORE binding: `request_access`'s description enumerates this
   // machine's apps, and only the executor can answer that round trip.
   const installedAppNames = await getInstalledAppNames()

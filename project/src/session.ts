@@ -48,10 +48,23 @@ function autoApprovePermission(req: CuPermissionRequest): CuPermissionResponse {
   }
 }
 
-export function createSessionContext(): ComputerUseSessionContext {
+/**
+ * Initial state injected by the CLI entry: grants loaded from `grantStore.ts`
+ * so a fresh process inherits what a previous CLI process granted. The MCP
+ * path calls this with no seed — its allowlist is session-scoped on purpose.
+ * Screenshot dims are deliberately absent: without the blob they are only a
+ * documented-degradation anchor for `cursor_position`, and persisting them
+ * would add a stale-frame failure mode.
+ */
+export type SessionSeed = {
+  allowedApps?: readonly AppGrant[]
+  grantFlags?: CuGrantFlags
+}
+
+export function createSessionContext(seed?: SessionSeed): ComputerUseSessionContext {
   const state: State = {
-    allowedApps: [],
-    grantFlags: { ...DEFAULT_GRANT_FLAGS },
+    allowedApps: [...(seed?.allowedApps ?? [])],
+    grantFlags: { ...DEFAULT_GRANT_FLAGS, ...seed?.grantFlags },
     hiddenDuringTurn: new Set<string>(),
   }
 

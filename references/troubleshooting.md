@@ -6,7 +6,7 @@
 
 ### 分发包不需要构建，也无法构建
 
-正常安装与升级都不需要构建：分发包自带 `project/dist/cli.js`，它是自包含的单文件 bundle，不依赖 `node_modules`，也不含 `src/`、`tsconfig.json`、`package-lock.json`，所以安装目录里无法构建、也不需要构建。要改代码请到仓库源码树，构建步骤见仓库的 `README.md`。
+正常安装与升级都不需要构建：分发包自带 `project/dist/cli.js`，它是自包含的单文件 bundle，不依赖 `node_modules`，也不含 `src/`、`tsconfig.json`、`package-lock.json`，所以安装目录里无法构建、也不需要构建。要改代码请到仓库源码树，构建与测试入口都在那里。
 
 ### server 启动了但"没有任何输出"
 
@@ -22,6 +22,7 @@
 - Workbuddy 客户端多一步启用：配置写入后**重启客户端**，然后打开连接器管理页，点右上角的自定义连接器入口，对新增的 `computer-use-windows` 点击**启用**。
 - 不要用 `node project/dist/cli.js` 手动起进程代替注册：工具列表由客户端决定，且授权清单、截图锚点、会话锁都在长驻 server 进程内。
 - 客户端 MCP 面板显示失败时，在 `env` 里加 `COMPUTER_USE_DEBUG=1` 看 stderr 日志。
+- 上面这些都修不好、又急需看一眼屏幕时，用只读子命令降级排障：`node project/dist/cli.js call request_access --apps Notepad --reason "debug"`，再 `call screenshot --save-to-disk` 拿一份可打开的 JPG 路径。它只开放 5 个只读工具（点击 / 键盘 / 批处理一律拒绝），授权写到 `~/.computer-use-windows/grants.json`（默认 30 分钟过期），stdout 是单行 JSON 信封、不含图像数据 —— 图像必须走 `--save-to-disk` 的落盘路径。完整用法与行为差异见 `references/runtime.md`「CLI 子命令」。
 
 ### 客户端里看不到任何工具
 
