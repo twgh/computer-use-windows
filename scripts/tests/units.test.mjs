@@ -328,6 +328,22 @@ test("zoomRegionToClient subtracts the client origin; foreground variant keeps i
   assert.equal(physical.x, (720 * demoShot.displayWidth) / demoShot.width + demoShot.originX);
 });
 
+test("type tool exposes the encoding override for ANSI-core wrappers", () => {
+  const caps = {
+    screenshotFiltering: "none",
+    platform: "windows",
+    supportsMultiDisplay: true,
+  };
+  const tools = buildComputerUseTools(caps, "pixels", undefined, true);
+  const typeTool = tools.find((t) => t.name === "type");
+  assert.ok(typeTool, "type tool exists");
+  const enc = typeTool.inputSchema.properties.encoding;
+  assert.ok(enc, "encoding param exists");
+  assert.deepEqual(enc.enum, ["auto", "utf16", "mbcs"]);
+  assert.match(enc.description, /XCGUI/);
+  assert.match(enc.description, /Background mode only/);
+});
+
 test("image budget produces the frame dimensions the gate validates against", () => {
   assert.deepEqual(targetImageSize(2560, 1600, API_RESIZE_PARAMS), [1389, 868]);
 });

@@ -290,17 +290,30 @@ export function createCliExecutor(opts: {
       await sleep(MOVE_SETTLE_MS)
     },
 
-    async windowType(bundleId: string, text: string): Promise<void> {
+    async windowType(
+      bundleId: string,
+      text: string,
+      textEncoding?: 'auto' | 'utf16' | 'mbcs',
+    ): Promise<void> {
       // No clipboard fast path here: ctrl+v is posted to the target window and
       // types whatever is in the SHARED clipboard, but the user is actively
       // using it — stashing/overwriting their clipboard for a multiline paste is
-      // background mode's cardinal sin. WM_CHAR encoding: "auto" probes the
-      // window class (IsWindowUnicode); "mbcs" overrides for wrappers that
-      // register a Unicode class around an ANSI core (xcgui) — there UTF-16
-      // code units arrive reinterpreted as DBCS bytes and CJK turns to garbage.
+      // background mode's cardinal sin. WM_CHAR encoding, most-specific first:
+      // per-call tool argument > COMPUTER_USE_TEXT_ENCODING env > "auto"
+      // (window-class probe). "mbcs" overrides for wrappers that register a
+      // Unicode class around an ANSI core (xcgui) — there UTF-16 code units
+      // arrive reinterpreted as DBCS bytes and CJK turns to garbage.
       const encodingEnv = process.env.COMPUTER_USE_TEXT_ENCODING
-      const encoding =
-        encodingEnv === 'mbcs' || encodingEnv === 'utf16' ? encodingEnv : 'auto'
+      let encoding: 'auto' | 'utf16' | 'mbcs' = 'auto'
+      if (textEncoding === 'utf16' || textEncoding === 'mbcs' || textEncoding === 'auto') {
+        encoding = textEncoding
+      } else if (
+        encodingEnv === 'mbcs' ||
+        encodingEnv === 'utf16' ||
+        encodingEnv === 'auto'
+      ) {
+        encoding = encodingEnv
+      }
       await callPythonHelper('window_type', { bundleId, text, encoding })
     },
 

@@ -371,6 +371,12 @@ export function buildComputerUseTools(
         type: "object" as const,
         properties: {
           text: { type: "string", description: "Text to type." },
+          encoding: {
+            type: "string",
+            enum: ["auto", "utf16", "mbcs"],
+            description:
+              'Background mode only: how WM_CHAR carries the text. "auto" (default) probes the window class; "utf16" posts UTF-16 code units; "mbcs" posts ANSI-codepage bytes. Use "mbcs" for wrappers that register a Unicode class around an ANSI core (e.g. XCGUI) — there UTF-16 units arrive reinterpreted as DBCS bytes and CJK text turns to garbage. Foreground input ignores this.',
+          },
         },
         required: ["text"],
       },

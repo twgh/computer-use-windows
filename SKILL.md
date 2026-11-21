@@ -221,7 +221,7 @@ Python 侧无需手动准备，首次调用工具时自动自举。
 能力边界（遇到错误按此理解，不要盲目重试）：
 
 - **消息驱动的 UI 正常工作**（Win32、XCGUI / DirectUI 自绘窗口、WinForms）；DirectX 渲染的游戏、以 `GetAsyncKeyState` 轮询输入的应用**不响应投递消息**。
-- **hover 状态依赖真实光标的框架**（XCGUI 的状态引擎即此类）：真实光标不在目标窗口客户区内时，投递的点击会被应用忽略（MOUSEMOVE 前置消息帮不了这一类）。表现为"投递成功但 UI 毫无反应"——先把真实光标移入窗口客户区（会短暂占用用户光标位置）再重试，或改用前台模式。DPI 虚拟化窗口的坐标差异由 runtime 自动处理，模型侧无需做任何换算；文本编码默认按窗口类探测（UTF-16 码点 / ANSI 代码页字节流），伪 Unicode 窗口（Unicode 类包裹 ANSI 核心，如 xcgui）可用 `COMPUTER_USE_TEXT_ENCODING=mbcs|utf16|auto`（MCP 配置 env，重启 server 生效）覆盖。
+- **hover 状态依赖真实光标的框架**（XCGUI 的状态引擎即此类）：真实光标不在目标窗口客户区内时，投递的点击会被应用忽略（MOUSEMOVE 前置消息帮不了这一类）。表现为"投递成功但 UI 毫无反应"——先把真实光标移入窗口客户区（会短暂占用用户光标位置）再重试，或改用前台模式。DPI 虚拟化窗口的坐标差异由 runtime 自动处理，模型侧无需做任何换算；文本编码默认按窗口类探测（UTF-16 码点 / ANSI 代码页字节流）；伪 Unicode 窗口（Unicode 类包裹 ANSI 核心，如 xcgui）会误判，此时 `type` 传 `"encoding": "mbcs"` 按次覆盖（后台模式专属参数），全局默认可用 `COMPUTER_USE_TEXT_ENCODING=mbcs|utf16|auto`（MCP 配置 env，重启 server 生效）。
 - 窗口最小化时截图与输入不可用；runtime 会以 `SW_SHOWNOACTIVATE` 无焦点恢复窗口（不抢用户焦点），恢复失败则显式报错。
 - 目标应用以管理员运行而 runtime 不是时，UIPI 会静默丢弃投递消息 —— runtime 显式报错，需以管理员运行 runtime。
 - 截图走 PrintWindow；GPU 渲染导致全黑帧时自动尝试 Windows Graphics Capture 兜底（需在 runtime venv 中安装可选包 `windows-capture`）。

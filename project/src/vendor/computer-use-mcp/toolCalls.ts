@@ -2874,6 +2874,9 @@ async function handleType(
 ): Promise<CuCallToolResult> {
   const text = requireString(args, "text");
   if (text instanceof Error) return errorResult(text.message, "bad_args");
+  const rawEncoding = args.encoding;
+  const encoding =
+    rawEncoding === "utf16" || rawEncoding === "mbcs" ? rawEncoding : "auto";
 
   const gate = await runInputActionGates(
     adapter,
@@ -2883,12 +2886,18 @@ async function handleType(
   );
   if (gate) return gate;
 
-  // Background mode: WM_CHAR posted to the bound window — Unicode natively
-  // (Chinese included, no IME), the user's keyboard untouched. The clipboard
+  // Background mode: WM_CHAR posted to the bound window — the user's keyboard
+  // untouched. Encoding: "auto" probes the window class; "mbcs" overrides for
+  // wrappers that register a Unicode class around an ANSI core (XCGUI) —
+  // there UTF-16 units arrive reinterpreted as DBCS bytes. The clipboard
   // fast path is deliberately unreachable here: posted ctrl+v types the
   // SHARED clipboard while the user is actively using it.
   if (subGates.backgroundWindow) {
-    await adapter.executor.windowType(overrides.backgroundTarget!.bundleId, text);
+    await adapter.executor.windowType(
+      overrides.backgroundTarget!.bundleId,
+      text,
+      encoding,
+    );
     return okText(`Typed ${text.length} character(s) into the target window.`);
   }
 

@@ -166,7 +166,11 @@ export interface ComputerExecutor {
     count: 1 | 2 | 3,
     modifiers?: string[],
   ): Promise<void>
-  windowType(bundleId: string, text: string): Promise<void>
+  windowType(
+    bundleId: string,
+    text: string,
+    textEncoding?: 'auto' | 'utf16' | 'mbcs',
+  ): Promise<void>
   windowKey(bundleId: string, keySequence: string, repeat?: number): Promise<void>
   windowHoldKey(bundleId: string, keyNames: string[], durationMs: number): Promise<void>
   windowScroll(bundleId: string, x: number, y: number, deltaX: number, deltaY: number): Promise<void>
