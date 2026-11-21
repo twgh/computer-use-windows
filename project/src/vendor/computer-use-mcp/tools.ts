@@ -375,7 +375,7 @@ export function buildComputerUseTools(
             type: "string",
             enum: ["auto", "utf16", "mbcs"],
             description:
-              'Background mode only: how WM_CHAR carries the text. "auto" (default) probes the window class; "utf16" posts UTF-16 code units; "mbcs" posts ANSI-codepage bytes. Use "mbcs" for wrappers that register a Unicode class around an ANSI core (e.g. XCGUI) — there UTF-16 units arrive reinterpreted as DBCS bytes and CJK text turns to garbage. Foreground input ignores this.',
+              'Background mode only: how WM_CHAR carries the text. "auto" (default) probes the window class; "utf16" posts UTF-16 code units; "mbcs" posts ANSI-codepage bytes. Self-drawn frameworks (e.g. XCGUI) may differ per control — the same app can have one edit that consumes UTF-16 units and another that reinterprets them as DBCS bytes (CJK turns to garbage); probe with ASCII first, then pick per target control. Foreground input ignores this.',
           },
         },
         required: ["text"],

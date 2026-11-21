@@ -340,8 +340,8 @@ test("type tool exposes the encoding override for ANSI-core wrappers", () => {
   const enc = typeTool.inputSchema.properties.encoding;
   assert.ok(enc, "encoding param exists");
   assert.deepEqual(enc.enum, ["auto", "utf16", "mbcs"]);
-  assert.match(enc.description, /XCGUI/);
   assert.match(enc.description, /Background mode only/);
+  assert.match(enc.description, /per control/);
 });
 
 test("image budget produces the frame dimensions the gate validates against", () => {
