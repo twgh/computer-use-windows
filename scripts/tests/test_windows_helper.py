@@ -261,5 +261,70 @@ class TestCoordinateGrid(unittest.TestCase):
         self.assertEqual(seen, [True])
 
 
+class TestBackgroundMode(unittest.TestCase):
+    """Pure logic of the background-window mode (PostMessage input +
+    per-window capture). No window is touched, no message is posted: the
+    message builders and the frame detector are deterministic functions."""
+
+    def test_key_lparam_carries_scancode(self):
+        # bits 0-15 = repeat(1), 16-23 = scan code.
+        lp = wh._key_lparam(0x41, False)  # 'A'
+        self.assertEqual(lp & 0xFFFF, 1)
+        scancode = (lp >> 16) & 0xFF
+        self.assertTrue(0 < scancode < 0x80, f"scancode bits: {lp:#x}")
+        # Down: previous-state (bit 30) and transition (bit 31) clear.
+        self.assertEqual(lp & (1 << 30), 0)
+        self.assertEqual(lp & (1 << 31), 0)
+
+    def test_key_lparam_keyup_bits(self):
+        lp = wh._key_lparam(0x41, True)
+        self.assertNotEqual(lp & (1 << 30), 0, "key-up must set previous-state")
+        self.assertNotEqual(lp & (1 << 31), 0, "key-up must set transition")
+
+    def test_key_lparam_extended_flag_for_arrows(self):
+        # MapVirtualKeyW answers the numpad scan code for arrows; without the
+        # extended bit an app that distinguishes arrows from numpad keys sees
+        # the wrong one.
+        lp = wh._key_lparam(0x26, False)  # VK_UP
+        self.assertNotEqual(lp & (wh.KF_EXTENDED << 16), 0)
+        plain = wh._key_lparam(0x41, False)  # 'A' is not extended
+        self.assertEqual(plain & (wh.KF_EXTENDED << 16), 0)
+
+    def test_mouse_mk_flags(self):
+        self.assertEqual(wh._mouse_mk_flags([]), 0)
+        self.assertEqual(wh._mouse_mk_flags(["ctrl"]), wh.MK_CONTROL)
+        self.assertEqual(wh._mouse_mk_flags(["ctrl", "shift"]), wh.MK_CONTROL | wh.MK_SHIFT)
+        self.assertEqual(wh._mouse_mk_flags(["alt"]), 0, "alt carries no MK flag")
+
+    def test_vk_map_covers_every_key_map_value(self):
+        # window_key/window_type accept the SAME key names as the foreground
+        # `key` tool. A KEY_MAP entry missing from VK_MAP would turn a chord
+        # that works in foreground mode into a hard error in background mode.
+        missing = sorted(set(wh.KEY_MAP.values()) - set(wh.VK_MAP))
+        self.assertEqual(missing, [])
+
+    def test_window_buttons_cover_three_buttons(self):
+        for button in ("left", "right", "middle"):
+            down, up, dbl, mk = wh._WINDOW_BUTTONS[button]
+            self.assertNotEqual(down, up)
+            self.assertNotEqual(dbl, down)
+            self.assertTrue(mk)
+
+    def test_near_uniform_dark_rejects_white_and_noisy(self):
+        from PIL import Image
+        white = Image.new("RGB", (64, 64), (255, 255, 255))
+        self.assertFalse(wh._near_uniform_dark(white), "an empty white client (notepad) is legit")
+        black = Image.new("RGB", (64, 64), (0, 0, 0))
+        self.assertTrue(wh._near_uniform_dark(black))
+        noisy = Image.new("RGB", (64, 64), (0, 0, 0))
+        noisy.putpixel((10, 10), (255, 255, 255))
+        self.assertFalse(wh._near_uniform_dark(noisy), "content exists → not a dead frame")
+
+    def test_resolve_target_window_rejects_unknown_app(self):
+        with self.assertRaises(RuntimeError) as ctx:
+            wh.resolve_target_window(r"c:\definitely\not\running\nope.exe")
+        self.assertIn("no visible window", str(ctx.exception))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

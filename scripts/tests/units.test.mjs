@@ -24,6 +24,7 @@ import {
   getCoordinateGridEnabled,
 } from "../../project/dist/computer-use/gates.js";
 import { finalizeToolResult } from "../../project/dist/runtime.js";
+import { buildComputerUseTools } from "../../project/dist/vendor/computer-use-mcp/tools.js";
 import { venvCreationFailure } from "../../project/dist/computer-use/pythonBridge.js";
 
 const grant = (displayName, bundleId, tier = "full") => ({
@@ -344,4 +345,31 @@ test("venv bootstrap failure names the causes instead of an opaque exit code", (
   assert.match(message, /pyenv-win shim/);
   assert.match(message, /python\.org|py launcher/);
   assert.match(message, /-m venv ".+venv"/, "manual bootstrap needs the actual venv path");
+});
+
+test("background mode switches the coordinate story and the gate text", () => {
+  // The [COORD FRAME] note must tell the truth per mode: in background mode
+  // the frame is the target window's client area, never a full-screen shot.
+  assert.match(coordinateReminder("pixels", true), /target window/);
+  assert.doesNotMatch(coordinateReminder("pixels", true), /full-screen/);
+  assert.match(coordinateReminder("normalized_0_100", true), /target window's client area/);
+  // Foreground wording must be unchanged — the two modes must never bleed.
+  assert.doesNotMatch(coordinateReminder("pixels", false), /target window/);
+  assert.match(coordinateReminder("pixels", false), /full-screen screenshot/);
+
+  const caps = { screenshotFiltering: "none", platform: "win32" };
+  const bgTools = buildComputerUseTools(caps, "pixels", undefined, true);
+  assert.equal(bgTools.length, 26, "background mode must not change the tool set");
+  assert.ok(bgTools.some((tool) => tool.name === "set_background_mode"));
+  const byName = Object.fromEntries(bgTools.map((tool) => [tool.name, tool]));
+  assert.match(byName.screenshot.description, /target window/);
+  assert.match(byName.open_application.description, /Select the target window/);
+  assert.match(byName.left_click.description, /target window must be selected/);
+  assert.doesNotMatch(byName.left_click.description, /frontmost application/);
+  assert.match(byName.switch_display.description, /Not available in background mode/);
+
+  const fgTools = buildComputerUseTools(caps, "pixels", undefined, false);
+  const fg = Object.fromEntries(fgTools.map((tool) => [tool.name, tool]));
+  assert.match(fg.left_click.description, /frontmost application/);
+  assert.match(fg.screenshot.description, /primary display/);
 });

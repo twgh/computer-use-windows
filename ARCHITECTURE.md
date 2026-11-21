@@ -38,7 +38,7 @@ project/src/
   vendor/computer-use-mcp/  # 平台无关的工具与门控框架
     mcpServer.ts            # MCP server 工厂 + bindSessionContext
     toolCalls.ts            # handleToolCall：全部门控在此，早于任何 executor 调用
-    tools.ts                # 25 个工具的 schema 与描述
+    tools.ts                # 26 个工具的 schema 与描述（含 set_background_mode 运行时开关）
     coordinateFrame.ts      # 坐标规则文案 + 坐标帧校验
     imageResize.ts          # 视觉预算缩放
     pixelCompare.ts         # 点击前像素陈旧校验
@@ -101,6 +101,8 @@ CLI 只开放 5 个无输入工具（`request_access` / `screenshot` / `list_gra
 
 `createComputerUseMcpServer` 的第 5 个参数 `dispatch` 优先于 `context`：传了它就不会再 `bindSessionContext` 一次。
 
+后台模式（`COMPUTER_USE_BACKGROUND=1`，启动锁死）：输入与截图换目标，**门控框架复用、坐标数学零改动**。目标窗口按 bundleId 在 helper 侧每次调用重新解析（无 hwnd 缓存，应用重启免疫）；窗口截图以 `originX/Y = 客户区原点(ClientToScreen(0,0))`、`displayWidth/Height = 客户区尺寸` 报告，`scaleCoord` 因此原样产出客户区坐标；前台门 → 目标窗口授权/档位检查，`prepareForAction` 与屏幕命中测试在后台分支跳过，剪贴板守卫改看目标档位。`open_application` 在该模式变为「选定目标窗口」。`COMPUTER_USE_BACKGROUND` 只是启动默认值，`set_background_mode` 工具运行时切换（gates 读写覆盖态、tools 按 mode 惰性重建、`[COORD FRAME]` 逐轮取当前值；initialize 指令保持构建时语境，逐轮提醒才是切换后的权威文案）。零注入零钩子零驱动是刻意的交付边界（大漠报毒根源在注入/驱动层）。
+
 ## Windows 适配要点
 
 这几条都是实机验证后针对性处理的，改动前请先读原因。
@@ -135,6 +137,7 @@ CLI 只开放 5 个无输入工具（`request_access` / `screenshot` / `list_gra
 | 每次返回末尾追加 `[COORD FRAME]`，且不改 `content[0]` | `mcpServer.ts` + `runtime.ts` | 长会话漂移；或破坏 `computer_batch` 依赖的 `content[0]` 单行 JSON |
 | 门控全部早于 executor | `toolCalls.ts` 的 `handleToolCall` | 未授权输入被执行 |
 | CLI 白名单在入口层拒绝，先于 runtime | `cliCall.ts` 的 `parseCallArgv` | 点击 / 键盘类工具从 shell 被执行 |
+| 后台模式不改 `scaleCoord`：坐标帧由窗口截图的 origin/size 承载 | `toolCalls.ts` 的 `displayForCoordFrame` + helper 的 `window_screenshot` | 客户区坐标混入显示器换算，后台点击整体漂移 |
 | `project/dist/cli.js` 是自包含 bundle | `package_skill.py` 的 `validate_bundle_entry` | 自动升级只覆盖 zip 内文件，旧编译产物会一直跑 |
 | 分发白名单 | `package_skill.py` 的 `TOP_LEVEL_ENTRIES` / `PROJECT_RUNTIME_ENTRIES` | 开发期文件混进包（`.github/workflows/test.yml` 就这样进过归档） |
 

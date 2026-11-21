@@ -1,6 +1,6 @@
 ---
 name: computer-use-windows
-version: 0.9.0
+version: 1.0.0
 description: Windows 电脑使用能力：截图（多显示器 / 混合 DPI / 区域放大）、鼠标点击与拖拽、键盘输入与组合键、应用启动与前台切换、剪贴板读写、窗口与显示器映射。自带独立 MCP server 与 Python runtime，首次运行自动完成初始化，不含宿主应用的私有模块，也不捆绑第三方应用资源，可接入各类支持 MCP 的 agent 客户端。本技能适用于需要在 Windows 上操作用户桌面（截屏、点击、输入文字、按快捷键、启动或切换应用、读取剪贴板、多屏操作）的任务。
 agent_created: false
 tags:
@@ -11,7 +11,7 @@ tags:
   - mcp
 ---
 
-# Windows 电脑使用 Skill 0.9.0
+# Windows 电脑使用 Skill 1.0.0
 
 ## 前置检查：MCP 是否接通
 
@@ -117,7 +117,7 @@ Python 侧无需手动准备，首次调用工具时自动自举。
 
 ## 四、工具速查
 
-25 个工具（`teach_*` 系列在当前 CLI host 下不注册）。
+26 个工具（`teach_*` 系列在当前 CLI host 下不注册）。
 
 | 工具 | 必需参数 | 可选参数 | 说明 |
 | --- | --- | --- | --- |
@@ -205,12 +205,33 @@ Python 侧无需手动准备，首次调用工具时自动自举。
 - **远程桌面 / 会话边界**：RDP 断开的会话中桌面不可操作。
 - 应用自身的反自动化限制无法绕过：若目标明确拒绝自动化输入，应停止并告知用户，不要尝试用 `open_application`、命令行等方式绕过门控。
 
-## 八、临时文件与硬性规则
+## 八、后台模式（COMPUTER_USE_BACKGROUND=1）
+
+运行者在 MCP 配置 env 里设 `COMPUTER_USE_BACKGROUND=1` 后，server 进入后台模式：输入以窗口消息（PostMessage）定向投递到一个选定的**目标窗口**，截图抓取该窗口自己的客户区 —— 用户的真实鼠标、键盘和前台焦点**全程不被占用**。适用场景：agent 自己写桌面应用、自己启动、自己测试，用户同时继续用电脑。
+
+`COMPUTER_USE_BACKGROUND` 只是**启动默认值**；会话内用 `set_background_mode {background: true|false}` 即可运行时切换，下一次调用生效、无需重启 server（工具描述文案在下次 `tools/list` 刷新）。两种模式的门控是同一套授权白名单与档位，切换不改变本会话能做的事。
+
+工作流（与前台模式只差绑定一步）：
+
+1. `request_access` —— 同前台。
+2. `open_application` —— 在此模式下**变为「选定目标窗口」**：校验授权并解析该应用当前的可见窗口，不启动应用、不改变焦点；重复调用可切换目标。
+3. `screenshot` —— 抓目标窗口客户区，坐标 = 该窗口图像像素（`[COORD FRAME]` 提醒会相应切换为窗口语境）。
+4. 点击 / 输入 / 滚动 / 拖拽 —— 消息投递到窗口内坐标处的最深子控件；文本经 `WM_CHAR` 原生输入（中文可用，无需前台与 IME）。
+
+能力边界（遇到错误按此理解，不要盲目重试）：
+
+- **消息驱动的 UI 正常工作**（Win32、XCGUI / DirectUI 自绘窗口、WinForms）；DirectX 渲染的游戏、以 `GetAsyncKeyState` 轮询输入的应用**不响应投递消息**。
+- 窗口最小化时截图与输入不可用；runtime 会以 `SW_SHOWNOACTIVATE` 无焦点恢复窗口（不抢用户焦点），恢复失败则显式报错。
+- 目标应用以管理员运行而 runtime 不是时，UIPI 会静默丢弃投递消息 —— runtime 显式报错，需以管理员运行 runtime。
+- 截图走 PrintWindow；GPU 渲染导致全黑帧时自动尝试 Windows Graphics Capture 兜底（需在 runtime venv 中安装可选包 `windows-capture`）。
+- **零注入、零钩子、零驱动**：整条后台路径只用普通用户态消息 API，与前台模式的 SendInput 同风险等级。不要引入注入式 / 驱动级方案（杀软报毒的根源恰是那一类）。
+
+## 九、临时文件与硬性规则
 
 - 严禁在 skill 或 project 目录内创建临时文件（截图、解码图片、JSON dump、测试输出、日志）。需要写盘时一律写入系统临时目录（Windows：`%TEMP%`，即 `C:\Users\<用户>\AppData\Local\Temp`）。`project/.runtime/` 下只允许存在自举 venv 及其锁 / 配置数据（`venv/`、`requirements.sha256`）。任务结束后清理自己产生的临时文件。
 - 截图默认通过 MCP image content 直接返回，**无需落盘**。需要把图交给用户看时，给 `screenshot` / `zoom` 传 `save_to_disk: true`：运行时会写入 `%TEMP%\computer-use-windows\`，并在结果文本里给出绝对路径。这些图是临时产物，用完请清理。
 
-## 九、参考文件
+## 十、参考文件
 
 - `references/tools.md` —— 25 个 MCP 工具的完整参数与返回结构、`computer_batch` 动作 schema、错误码表。
 - `references/runtime.md` —— 全部环境变量、CLI 只读子命令、Python helper 子命令、venv 自举机制、目录结构与数据落点。

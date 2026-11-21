@@ -16,6 +16,7 @@ export async function runServer(): Promise<void> {
     undefined,
     runtime.tools,
     runtime.invokeRaw,
+    () => runtime.getBackgroundMode(),
   )
   const transport = new StdioServerTransport()
   logDebug('starting stdio MCP server')

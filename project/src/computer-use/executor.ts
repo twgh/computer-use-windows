@@ -7,6 +7,8 @@ import type {
   ResolvePrepareCaptureResult,
   RunningApp,
   ScreenshotResult,
+  TargetWindowInfo,
+  WindowScreenshotResult,
 } from '../vendor/computer-use-mcp/executor.js'
 import { targetImageSize } from '../vendor/computer-use-mcp/imageResize.js'
 import { sleep } from '../lib/sleep.js'
@@ -254,6 +256,76 @@ export function createCliExecutor(opts: {
 
     async openApp(bundleId: string): Promise<OpenAppOutcome> {
       return callPythonHelper<OpenAppOutcome>('open_app', { bundleId })
+    },
+
+    // ── Background-window mode ──────────────────────────────────────────
+    // Coordinates are CLIENT pixels of the bound app's window (scaleCoord
+    // produced them from the window screenshot's origin/size). The helper
+    // re-resolves the current hwnd by bundleId on every call — no hwnd
+    // travels through this layer — and none of these commands touch the
+    // real cursor, keyboard or focus.
+
+    async resolveTargetWindow(bundleId: string) {
+      return callPythonHelper('resolve_target_window', { bundleId })
+    },
+
+    async windowScreenshot(opts): Promise<WindowScreenshotResult> {
+      const resolved = await callPythonHelper<TargetWindowInfo>('resolve_target_window', {
+        bundleId: opts.bundleId,
+      })
+      const [targetW, targetH] = screenshotTargetDims(resolved.clientWidth, resolved.clientHeight)
+      return callPythonHelper('window_screenshot', {
+        bundleId: opts.bundleId,
+        region: opts.region
+          ? { x: opts.region.x, y: opts.region.y, width: opts.region.w, height: opts.region.h }
+          : undefined,
+        targetWidth: opts.targetWidth ?? targetW,
+        targetHeight: opts.targetHeight ?? targetH,
+        coordGrid: opts.coordGrid ?? getCoordinateGridEnabled(),
+      })
+    },
+
+    async windowClick(bundleId, x, y, button, count, modifiers): Promise<void> {
+      await callPythonHelper('window_click', { bundleId, x, y, button, count, modifiers })
+      await sleep(MOVE_SETTLE_MS)
+    },
+
+    async windowType(bundleId: string, text: string): Promise<void> {
+      // No clipboard fast path here: ctrl+v is posted to the target window and
+      // types whatever is in the SHARED clipboard, but the user is actively
+      // using it — stashing/overwriting their clipboard for a multiline paste is
+      // background mode's cardinal sin. WM_CHAR posts Unicode natively.
+      await callPythonHelper('window_type', { bundleId, text })
+    },
+
+    async windowKey(bundleId: string, keySequence: string, repeat?: number): Promise<void> {
+      await callPythonHelper('window_key', { bundleId, keySequence, repeat: repeat ?? 1 })
+    },
+
+    async windowHoldKey(bundleId: string, keyNames: string[], durationMs: number): Promise<void> {
+      await callPythonHelper('window_hold_key', { bundleId, keyNames, durationMs })
+    },
+
+    async windowScroll(bundleId: string, x: number, y: number, dx: number, dy: number): Promise<void> {
+      await callPythonHelper('window_scroll', { bundleId, x, y, deltaX: dx, deltaY: dy })
+    },
+
+    async windowDrag(bundleId, from, to): Promise<void> {
+      await callPythonHelper('window_drag', { bundleId, from, to })
+      await sleep(MOVE_SETTLE_MS)
+    },
+
+    async windowMoveMouse(bundleId: string, x: number, y: number): Promise<void> {
+      await callPythonHelper('window_move', { bundleId, x, y })
+      await sleep(MOVE_SETTLE_MS)
+    },
+
+    async windowMouseDown(bundleId: string, x?: number, y?: number): Promise<void> {
+      await callPythonHelper('window_mouse_down', { bundleId, x, y })
+    },
+
+    async windowMouseUp(bundleId: string, x?: number, y?: number): Promise<void> {
+      await callPythonHelper('window_mouse_up', { bundleId, x, y })
     },
   }
 }

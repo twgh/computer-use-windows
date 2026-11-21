@@ -286,6 +286,51 @@ function scaleCoord(
 }
 
 /**
+ * The bound window's client area as snapshotted at capture time. In
+ * background mode BOTH coordinate modes live in this frame: the window
+ * screenshot reported origin = client origin and displayWidth/Height = client
+ * size, so scaleCoord's math turns image px (or percentages) into client
+ * coordinates with zero background-specific code.
+ */
+function windowFrameFromShot(shot: ScreenshotResult): DisplayGeometry {
+  return {
+    width: shot.displayWidth,
+    height: shot.displayHeight,
+    scaleFactor: 1,
+    originX: shot.originX,
+    originY: shot.originY,
+  };
+}
+
+/**
+ * The DisplayGeometry the coordinate transform should use. Foreground mode:
+ * the selected display, fetched fresh (normalized mode maps percentages onto
+ * it). Background mode: the bound window's client area from the last window
+ * screenshot — a fresh display lookup would answer with a monitor the
+ * occluded window may not even be on. Throws (→ tool error) when background
+ * mode has no window screenshot yet.
+ */
+async function displayForCoordFrame(
+  adapter: ComputerUseHostAdapter,
+  overrides: ComputerUseOverrides,
+  subGates: CuSubGates,
+): Promise<DisplayGeometry> {
+  if (subGates.backgroundWindow) {
+    const shot = overrides.lastScreenshot;
+    if (!shot) {
+      throw new Error(
+        "[COORD FRAME] No screenshot anchor: call screenshot first — in " +
+          "background mode it captures the target window, and coordinates are " +
+          "read off that image. " +
+        COORD_RULE,
+      );
+    }
+    return windowFrameFromShot(shot);
+  }
+  return adapter.executor.getDisplaySize(overrides.selectedDisplayId);
+}
+
+/**
  * Convert model-space coordinates to the 0–100 percentage that
  * pixelCompare.ts works in. The staleness check operates in screenshot-image
  * space; comparing by percentage lets us crop both last and fresh screenshots
@@ -508,6 +553,55 @@ async function runInputActionGates(
   subGates: CuSubGates,
   actionKind: CuActionKind,
 ): Promise<CuCallToolResult | null> {
+  // Background-window mode: input is posted to the bound app's window, so
+  // raising a granted app and checking what is FOREGROUND are both
+  // meaningless — the foreground belongs to the user, who is working in it.
+  // The gate retargets to the bound app's grant and tier.
+  if (subGates.backgroundWindow) {
+    const target = overrides.backgroundTarget;
+    if (!target) {
+      return errorResult(
+        "No target window is selected. Background mode drives one granted " +
+          "app's window without touching the user's mouse and keyboard — " +
+          "call open_application with that app first (it selects the window " +
+          "without taking focus), then retry this action.",
+        "state_conflict",
+      );
+    }
+    const tierByBundleId = new Map(
+      overrides.allowedApps.map((a) => [a.bundleId, a.tier] as const),
+    );
+    const targetTier = tierByBundleId.get(target.bundleId);
+    if (targetTier === undefined) {
+      return errorResult(
+        `The selected target window ("${target.displayName}") is not in the ` +
+          `session allowlist anymore. Call request_access for it, then ` +
+          `open_application again to re-select it.`,
+        "app_not_granted",
+      );
+    }
+    if (!tierSatisfies(targetTier, actionKind)) {
+      const required =
+        actionKind === "keyboard" || actionKind === "mouse_full"
+          ? 'tier "full"'
+          : 'tier "click" or "full"';
+      return errorResult(
+        `"${target.displayName}" is granted at tier "${targetTier}", which does ` +
+          `not cover this action (requires ${required}).`,
+        "tier_insufficient",
+      );
+    }
+    // Clipboard guard retargets to the bound window's tier: a UI Paste button
+    // in a click-tier target is still plain-left-clickable, and write_clipboard
+    // + a posted ctrl+v is blocked by the tier gate — but the button route is
+    // not, so the stash+clear applies to the target exactly as it does to the
+    // frontmost app in foreground mode.
+    if (subGates.clipboardGuard) {
+      await syncClipboardStash(adapter, overrides, targetTier === "click");
+    }
+    return null;
+  }
+
   // Step A+B — hide non-allowlisted apps + defocus us. Sub-gated. After this
   // runs, the frontmost gate below becomes a rare edge-case detector (something
   // popped up between prepare and action) rather than a normal-path blocker.
@@ -651,6 +745,11 @@ async function runHitTestGate(
   y: number,
   actionKind: CuActionKind,
 ): Promise<CuCallToolResult | null> {
+  // Background mode: there is exactly one message target (the bound window),
+  // which may be OCCLUDED — WindowFromPoint answers with whatever the USER
+  // has on top instead, and would reject every click. The tier check already
+  // ran against the bound app in runInputActionGates.
+  if (subGates.backgroundWindow) return null;
   const target = await adapter.executor.appUnderPoint(x, y);
   if (!target) return null; // desktop / nothing under point / platform no-op
 
@@ -851,7 +950,11 @@ export function defersLockAcquire(toolName: string): boolean {
   return (
     toolName === "request_access" ||
     toolName === "list_granted_applications" ||
-    toolName === "release_lock"
+    toolName === "release_lock" ||
+    // A routing switch, not desktop usage: acquiring the lock as a side
+    // effect would block (or be blocked by) the very session the caller is
+    // trying to re-route.
+    toolName === "set_background_mode"
   );
 }
 
@@ -1742,9 +1845,10 @@ async function validateTeachStepArgs(
         `${label}: "anchor" must be a [x, y] number tuple or omitted.`,
       );
     }
-    const display = await adapter.executor.getDisplaySize(
-      overrides.selectedDisplayId,
-    );
+    const display =
+      overrides.backgroundTarget && overrides.lastScreenshot
+        ? windowFrameFromShot(overrides.lastScreenshot)
+        : await adapter.executor.getDisplaySize(overrides.selectedDisplayId);
     anchorLogical = scaleCoord(
       anchor[0],
       anchor[1],
@@ -2219,6 +2323,42 @@ async function handleScreenshot(
     );
   }
 
+  // Background-window mode: capture the bound app's client area via
+  // PrintWindow (WGC fallback on a dark frame). No display resolution, no
+  // raise-window prepare, no monitor notes — the window IS the frame, and
+  // its origin/size ride on the screenshot exactly like a monitor's do, so
+  // scaleCoord needs no background-specific code.
+  if (subGates.backgroundWindow) {
+    const target = overrides.backgroundTarget;
+    if (!target) {
+      return errorResult(
+        "No target window is selected. Background mode captures one granted " +
+          "app's window without touching the user's screen — call " +
+          "open_application with that app first (it selects the window " +
+          "without taking focus), then take the screenshot.",
+        "state_conflict",
+      );
+    }
+    const shot = await adapter.executor.windowScreenshot({
+      bundleId: target.bundleId,
+    });
+    const saveNote = await saveToDiskNote(overrides, args, shot.base64, "screenshot");
+    return {
+      content: [
+        {
+          type: "text" as const,
+          text:
+            `Captured the client area of the target window "${target.displayName}" ` +
+            `(${shot.clientWidth ?? shot.displayWidth}x${shot.clientHeight ?? shot.displayHeight}, ` +
+            `capture tier: ${shot.source}). Coordinates are read off this image.`,
+        },
+        ...(saveNote ? [{ type: "text" as const, text: saveNote }] : []),
+        { type: "image", data: shot.base64, mimeType: "image/jpeg" },
+      ],
+      screenshot: shot,
+    };
+  }
+
   // Atomic resolve→prepare→capture (one Swift call, no scheduler gap).
   // Off → fall through to separate-calls path below.
   if (subGates.autoTargetDisplay) {
@@ -2447,6 +2587,7 @@ async function handleZoom(
   adapter: ComputerUseHostAdapter,
   args: Record<string, unknown>,
   overrides: ComputerUseOverrides,
+  subGates: CuSubGates,
 ): Promise<CuCallToolResult> {
   // region: [x0, y0, x1, y1] in IMAGE-PX of lastScreenshot — same space the
   // model reads click coords from.
@@ -2487,6 +2628,38 @@ async function handleZoom(
   }
 
   const regionPhysical = zoomRegionToPhysical([x0, y0, x1, y1], last);
+
+  // Background mode: re-capture the bound window and crop the region at the
+  // window's NATIVE resolution (PrintWindow renders client px directly), so
+  // the zoom is sharper than the downscaled full capture — same intent as the
+  // display-scale magnification in foreground mode. No `.screenshot`
+  // piggyback, same invariant as the foreground path.
+  if (subGates.backgroundWindow) {
+    const target = overrides.backgroundTarget;
+    if (!target) {
+      return errorResult(
+        "No target window is selected. Call open_application with the app to " +
+          "drive first, then take a screenshot, then zoom.",
+        "state_conflict",
+      );
+    }
+    const zoomed = await adapter.executor.windowScreenshot({
+      bundleId: target.bundleId,
+      region: {
+        x: regionPhysical.x,
+        y: regionPhysical.y,
+        w: regionPhysical.w,
+        h: regionPhysical.h,
+      },
+    });
+    const saveNote = await saveToDiskNote(overrides, args, zoomed.base64, "zoom");
+    return {
+      content: [
+        ...(saveNote ? [{ type: "text" as const, text: saveNote }] : []),
+        { type: "image", data: zoomed.base64, mimeType: "image/jpeg" },
+      ],
+    };
+  }
 
   const allowedIds = overrides.allowedApps.map((g) => g.bundleId);
   // Crop from the same display as lastScreenshot so the zoom region
@@ -2577,9 +2750,7 @@ async function handleClickVariant(
   );
   if (gate) return gate;
 
-  const display = await adapter.executor.getDisplaySize(
-    overrides.selectedDisplayId,
-  );
+  const display = await displayForCoordFrame(adapter, overrides, subGates);
 
   // §6 item P — pixel-validation staleness check. Sub-gated.
   // Runs AFTER the gates (no point validating if we're about to refuse
@@ -2638,6 +2809,22 @@ async function handleClickVariant(
   );
   if (hitGate) return hitGate;
 
+  // Background mode: post the click to the bound window. scaleCoord already
+  // produced CLIENT coordinates (the window screenshot is the frame), and the
+  // helper walks to the deepest child under the point — the real cursor never
+  // moves.
+  if (subGates.backgroundWindow) {
+    await adapter.executor.windowClick(
+      overrides.backgroundTarget!.bundleId,
+      x,
+      y,
+      button,
+      count,
+      modifiers,
+    );
+    return okText(`Posted ${button} click to the target window.`);
+  }
+
   await adapter.executor.click(x, y, button, count, modifiers);
   return okText("Clicked.");
 }
@@ -2658,6 +2845,15 @@ async function handleType(
     "keyboard",
   );
   if (gate) return gate;
+
+  // Background mode: WM_CHAR posted to the bound window — Unicode natively
+  // (Chinese included, no IME), the user's keyboard untouched. The clipboard
+  // fast path is deliberately unreachable here: posted ctrl+v types the
+  // SHARED clipboard while the user is actively using it.
+  if (subGates.backgroundWindow) {
+    await adapter.executor.windowType(overrides.backgroundTarget!.bundleId, text);
+    return okText(`Typed ${text.length} character(s) into the target window.`);
+  }
 
   // §6 item 3 — clipboard-paste fast path for multi-line. Sub-gated AND
   // requires clipboardWrite grant. The save/restore + read-back-verify
@@ -2769,6 +2965,11 @@ async function handleKey(
   );
   if (gate) return gate;
 
+  if (subGates.backgroundWindow) {
+    await adapter.executor.windowKey(overrides.backgroundTarget!.bundleId, keySequence, repeat);
+    return okText("Key posted to the target window.");
+  }
+
   await adapter.executor.key(keySequence, repeat);
   return okText("Key pressed.");
 }
@@ -2806,9 +3007,7 @@ async function handleScroll(
   const gate = await runInputActionGates(adapter, overrides, subGates, "mouse");
   if (gate) return gate;
 
-  const display = await adapter.executor.getDisplaySize(
-    overrides.selectedDisplayId,
-  );
+  const display = await displayForCoordFrame(adapter, overrides, subGates);
   const { x, y } = scaleCoord(
     rawX,
     rawY,
@@ -2834,6 +3033,11 @@ async function handleScroll(
   );
   if (hitGate) return hitGate;
   if (mouseButtonHeld) mouseMoved = true;
+
+  if (subGates.backgroundWindow) {
+    await adapter.executor.windowScroll(overrides.backgroundTarget!.bundleId, x, y, dx, dy);
+    return okText("Scroll posted to the target window.");
+  }
 
   await adapter.executor.scroll(x, y, dx, dy);
   return okText("Scrolled.");
@@ -2876,9 +3080,7 @@ async function handleDrag(
   const gate = await runInputActionGates(adapter, overrides, subGates, "mouse");
   if (gate) return gate;
 
-  const display = await adapter.executor.getDisplaySize(
-    overrides.selectedDisplayId,
-  );
+  const display = await displayForCoordFrame(adapter, overrides, subGates);
   const from =
     rawFrom === undefined
       ? undefined
@@ -2908,7 +3110,10 @@ async function handleDrag(
   // The `to` endpoint uses "mouse_full" (not "mouse"): dropping text onto a
   // terminal inserts it as if typed (Windows text drag-drop). Same threat as
   // right-click→Paste. `from` stays "mouse" — picking up is a read.
-  const fromPoint = from ?? (await adapter.executor.getCursorPosition());
+  // Background mode has no cursor to read; the helper defaults the drag start
+  // to the client-area centre. `fromPoint` only feeds the hit-test gate below,
+  // which is skipped in background mode — `to` is an inert stand-in.
+  const fromPoint = from ?? (subGates.backgroundWindow ? to : await adapter.executor.getCursorPosition());
   const fromGate = await runHitTestGate(
     adapter,
     overrides,
@@ -2927,6 +3132,11 @@ async function handleDrag(
     "mouse_full",
   );
   if (toGate) return toGate;
+
+  if (subGates.backgroundWindow) {
+    await adapter.executor.windowDrag(overrides.backgroundTarget!.bundleId, from, to);
+    return okText("Drag posted to the target window.");
+  }
 
   await adapter.executor.drag(from, to);
   return okText("Dragged.");
@@ -2956,9 +3166,7 @@ async function handleMoveMouse(
   );
   if (gate) return gate;
 
-  const display = await adapter.executor.getDisplaySize(
-    overrides.selectedDisplayId,
-  );
+  const display = await displayForCoordFrame(adapter, overrides, subGates);
   const { x, y } = scaleCoord(
     rawX,
     rawY,
@@ -2981,6 +3189,13 @@ async function handleMoveMouse(
       "mouse_full",
     );
     if (hitGate) return hitGate;
+  }
+
+  if (subGates.backgroundWindow) {
+    // WM_MOUSEMOVE to the bound window (hover states). No cursor to move —
+    // mouseButtonHeld never applies on this path.
+    await adapter.executor.windowMoveMouse(overrides.backgroundTarget!.bundleId, x, y);
+    return okText("Moved (posted to the target window).");
   }
 
   await adapter.executor.moveMouse(x, y);
@@ -3043,11 +3258,53 @@ async function handleOpenApplication(
   adapter: ComputerUseHostAdapter,
   args: Record<string, unknown>,
   overrides: ComputerUseOverrides,
+  subGates: CuSubGates,
 ): Promise<CuCallToolResult> {
   const app = requireString(args, "app");
   if (app instanceof Error) return errorResult(app.message, "bad_args");
 
   const resolution = resolveGrantedApp(app, overrides.allowedApps);
+
+  // Background mode: "open" means "SELECT the target window" — posted input
+  // and window capture follow it, and the user's foreground is untouched.
+  // No launch: os.startfile on a GUI app activates it (focus steal). The
+  // resolution must match a GRANTED app, and the helper's resolution doubles
+  // as the existence check (throws a clear error when nothing is visible).
+  if (subGates.backgroundWindow) {
+    if (resolution.kind === "ambiguous") {
+      const names = resolution.grants.map((g) => `"${g.displayName}"`).join(", ");
+      return errorResult(
+        `"${app}" matches ${resolution.grants.length} granted applications ` +
+          `(${names}). Pass one of those display names exactly, or the target ` +
+          `app's bundleId.`,
+        "bad_args",
+      );
+    }
+    if (resolution.kind === "none") {
+      const granted = overrides.allowedApps.map((g) => `"${g.displayName}"`);
+      return errorResult(
+        `"${app}" does not match any granted application in this session` +
+          (granted.length > 0
+            ? ` (granted: ${granted.join(", ")}). Pass one of those display names ` +
+              `exactly, or the granted app's bundleId.`
+            : `. Call request_access first.`),
+        "app_not_granted",
+      );
+    }
+    const grant = resolution.grant;
+    const info = await adapter.executor.resolveTargetWindow(grant.bundleId);
+    overrides.onBackgroundTargetSelected?.({
+      bundleId: grant.bundleId,
+      displayName: grant.displayName,
+    });
+    return okText(
+      `Target window selected: "${info.title || grant.displayName}" ` +
+        `(client ${info.clientWidth}x${info.clientHeight}). Background mode is ` +
+        `active: screenshots capture this window and input is posted to it; ` +
+        `the user keeps the mouse and keyboard. Take a screenshot to see it.`,
+    );
+  }
+
 
   if (resolution.kind === "ambiguous") {
     const names = resolution.grants.map((g) => `"${g.displayName}"`).join(", ");
@@ -3131,9 +3388,19 @@ async function handleSwitchDisplay(
   adapter: ComputerUseHostAdapter,
   args: Record<string, unknown>,
   overrides: ComputerUseOverrides,
+  subGates: CuSubGates,
 ): Promise<CuCallToolResult> {
   const display = requireString(args, "display");
   if (display instanceof Error) return errorResult(display.message, "bad_args");
+
+  if (subGates.backgroundWindow) {
+    return errorResult(
+      "switch_display is not available in background mode: screenshots follow " +
+        "the selected target window across monitors automatically. Use " +
+        "open_application to select a different app's window instead.",
+      "feature_unavailable",
+    );
+  }
 
   if (!overrides.onDisplayPinned) {
     return errorResult(
@@ -3229,6 +3496,27 @@ async function handleReleaseLock(
   );
 }
 
+/** The app tier the clipboard guard applies to: the frontmost app in
+ * foreground mode, the bound target window's app in background mode. */
+async function clipboardGuardApp(
+  adapter: ComputerUseHostAdapter,
+  overrides: ComputerUseOverrides,
+  subGates: CuSubGates,
+): Promise<{ tier: CuAppPermTier | undefined; displayName?: string }> {
+  if (subGates.backgroundWindow) {
+    const target = overrides.backgroundTarget;
+    const tier = target
+      ? overrides.allowedApps.find((a) => a.bundleId === target.bundleId)?.tier
+      : undefined;
+    return { tier, displayName: target?.displayName };
+  }
+  const frontmost = await adapter.executor.getFrontmostApp();
+  const tier = frontmost
+    ? overrides.allowedApps.find((a) => a.bundleId === frontmost.bundleId)?.tier
+    : undefined;
+  return { tier, displayName: frontmost?.displayName };
+}
+
 async function handleReadClipboard(
   adapter: ComputerUseHostAdapter,
   overrides: ComputerUseOverrides,
@@ -3245,14 +3533,8 @@ async function handleReadClipboard(
   // reading after clicking into a click-tier app sees the cleared clipboard
   // (same as what the app's own Paste would see).
   if (subGates.clipboardGuard) {
-    const frontmost = await adapter.executor.getFrontmostApp();
-    const tierByBundleId = new Map(
-      overrides.allowedApps.map((a) => [a.bundleId, a.tier] as const),
-    );
-    const frontmostTier = frontmost
-      ? tierByBundleId.get(frontmost.bundleId)
-      : undefined;
-    await syncClipboardStash(adapter, overrides, frontmostTier === "click");
+    const guard = await clipboardGuardApp(adapter, overrides, subGates);
+    await syncClipboardStash(adapter, overrides, guard.tier === "click");
   }
 
   // clipboardGuard may have stashed+cleared — read the actual (possibly
@@ -3277,23 +3559,20 @@ async function handleWriteClipboard(
   if (text instanceof Error) return errorResult(text.message, "bad_args");
 
   if (subGates.clipboardGuard) {
-    const frontmost = await adapter.executor.getFrontmostApp();
-    const tierByBundleId = new Map(
-      overrides.allowedApps.map((a) => [a.bundleId, a.tier] as const),
-    );
-    const frontmostTier = frontmost
-      ? tierByBundleId.get(frontmost.bundleId)
-      : undefined;
+    const guard = await clipboardGuardApp(adapter, overrides, subGates);
 
     // Defense-in-depth for the clipboardGuard bypass: write_clipboard +
     // left_click on a click-tier app's UI Paste button. The re-clear in
     // syncClipboardStash already defeats it (the next action clobbers the
     // write), but rejecting here gives the agent a clear signal instead of
     // silently voiding its write.
-    if (frontmost && frontmostTier === "click") {
+    if (guard.tier === "click" && guard.displayName) {
       return errorResult(
-        `"${frontmost.displayName}" is a tier-"click" app and currently ` +
-          `frontmost. write_clipboard is blocked because the next action ` +
+        `"${guard.displayName}" is a tier-"click" app` +
+          (subGates.backgroundWindow
+            ? ` and is the selected target window. `
+            : ` and currently frontmost. `) +
+          `write_clipboard is blocked because the next action ` +
           `would clear the clipboard anyway — a UI Paste button in this ` +
           `app cannot be used to inject text. Bring a tier-"full" app ` +
           `forward before writing to the clipboard.` +
@@ -3305,7 +3584,7 @@ async function handleWriteClipboard(
     // write_clipboard doesn't route through runInputActionGates — sync here
     // so clicking away from a click-tier app then writing restores the user's
     // stash before the agent's text lands.
-    await syncClipboardStash(adapter, overrides, frontmostTier === "click");
+    await syncClipboardStash(adapter, overrides, guard.tier === "click");
   }
 
   await adapter.executor.writeClipboard(text);
@@ -3351,8 +3630,20 @@ async function handleWait(
 async function handleCursorPosition(
   adapter: ComputerUseHostAdapter,
   overrides: ComputerUseOverrides,
+  subGates: CuSubGates,
 ): Promise<CuCallToolResult> {
   const logical = await adapter.executor.getCursorPosition();
+  if (subGates.backgroundWindow) {
+    // The real cursor belongs to the USER in background mode — reporting it as
+    // if it related to the target window would invite the model to aim clicks
+    // with it. The honest answer is the raw logical point plus a disclaimer.
+    return okJson({
+      x: logical.x,
+      y: logical.y,
+      coordinateSpace: "logical_points",
+      note: "background mode: this is the real (user's) cursor position; it does not participate in driving the target window",
+    });
+  }
   const shot = overrides.lastScreenshot;
   if (shot) {
     // Inverse of scaleCoord: subtract capture-time origin to go from
@@ -3437,6 +3728,14 @@ async function handleHoldKey(
   if (gate) return gate;
 
   const keyNames = parseKeyChord(text);
+  if (subGates.backgroundWindow) {
+    await adapter.executor.windowHoldKey(
+      overrides.backgroundTarget!.bundleId,
+      keyNames,
+      duration * 1000,
+    );
+    return okText("Key held (posted to the target window).");
+  }
   await adapter.executor.holdKey(keyNames, duration * 1000);
   return okText("Key held.");
 }
@@ -3465,6 +3764,16 @@ async function handleLeftMouseDown(
   // + left_mouse_down decomposes a click that lands on a tier-"read" window
   // overlapping a tier-"full" frontmost app — bypassing runHitTestGate's
   // whole purpose. All three are batchable, so the bypass is atomic.
+  // Background mode: there is no real cursor to hit-test or hold down. The
+  // posted button state lives in the TARGET APP (it saw WM_LBUTTONDOWN), so
+  // the mouseButtonHeld module flag is meaningless here.
+  if (subGates.backgroundWindow) {
+    const gate = await runInputActionGates(adapter, overrides, subGates, "mouse");
+    if (gate) return gate;
+    await adapter.executor.windowMouseDown(overrides.backgroundTarget!.bundleId);
+    return okText("Mouse button posted down to the target window.");
+  }
+
   const cursor = await adapter.executor.getCursorPosition();
   const hitGate = await runHitTestGate(
     adapter,
@@ -3510,6 +3819,14 @@ async function handleLeftMouseUp(
     return err;
   };
 
+  // Background mode: mirror mouseDown's branch — no cursor, no held flag.
+  if (subGates.backgroundWindow) {
+    const gate = await runInputActionGates(adapter, overrides, subGates, "mouse");
+    if (gate) return gate;
+    await adapter.executor.windowMouseUp(overrides.backgroundTarget!.bundleId);
+    return okText("Mouse button posted up to the target window.");
+  }
+
   const gate = await runInputActionGates(adapter, overrides, subGates, "mouse");
   if (gate) return releaseFirst(gate);
 
@@ -3535,6 +3852,50 @@ async function handleLeftMouseUp(
   mouseButtonHeld = false;
   mouseMoved = false;
   return okText("Mouse button released.");
+}
+
+/**
+ * `set_background_mode` — runtime routing switch. `COMPUTER_USE_BACKGROUND`
+ * is only the startup default; this flips the effective mode for every
+ * SUBSEQUENT call (the batch snapshot semantics keep a running batch
+ * consistent). No grants are touched: both modes gate on the same allowlist
+ * and tiers, so this cannot escalate what the session may do — it only
+ * changes WHERE routed input lands and WHAT a screenshot captures.
+ */
+async function handleSetBackgroundMode(
+  args: Record<string, unknown>,
+  overrides: ComputerUseOverrides,
+  subGates: CuSubGates,
+): Promise<CuCallToolResult> {
+  const background = args.background;
+  if (typeof background !== "boolean") {
+    return errorResult('"background" must be a boolean.', "bad_args");
+  }
+  if (!overrides.onBackgroundModeChanged) {
+    return errorResult(
+      "Background-mode switching is not wired in this host.",
+      "feature_unavailable",
+    );
+  }
+  if (background === subGates.backgroundWindow) {
+    return okText(
+      background
+        ? "Background mode is already active: input is posted to the target window selected via open_application."
+        : "Foreground mode is already active: input uses the real cursor and keyboard.",
+    );
+  }
+  overrides.onBackgroundModeChanged(background);
+  return okText(
+    background
+      ? "Background mode enabled from the next call: call open_application to select the " +
+          "target window (it does not take focus), then screenshot — coordinates are read off " +
+          "the window image, and the user keeps the mouse and keyboard. " +
+          "Call tools/list again to see the updated tool descriptions; behaviour has already switched."
+      : "Foreground mode enabled from the next call: input uses the real cursor and keyboard " +
+          "again, screenshots capture the display, and open_application brings apps to the " +
+          "front. Call tools/list again to see the updated tool descriptions; behaviour has " +
+          "already switched.",
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -3630,8 +3991,9 @@ async function handleComputerBatch(
   }
 
   // prepareForAction ONCE. After this, inner dispatches skip it via
-  // focusBeforeAction:false.
-  if (subGates.focusBeforeAction) {
+  // focusBeforeAction:false. Background mode never runs it: raising a window
+  // is the focus steal this mode exists to avoid.
+  if (subGates.focusBeforeAction && !subGates.backgroundWindow) {
     const hidden = await adapter.executor.prepareForAction(
       overrides.allowedApps.map((a) => a.bundleId),
       overrides.selectedDisplayId,
@@ -3744,7 +4106,7 @@ async function dispatchAction(
       return handleScreenshot(adapter, a, overrides, subGates);
 
     case "zoom":
-      return handleZoom(adapter, a, overrides);
+      return handleZoom(adapter, a, overrides, subGates);
 
     case "left_click":
       return handleClickVariant(adapter, a, overrides, subGates, "left", 1);
@@ -3776,7 +4138,7 @@ async function dispatchAction(
       return handleWait(a);
 
     case "cursor_position":
-      return handleCursorPosition(adapter, overrides);
+      return handleCursorPosition(adapter, overrides, subGates);
 
     case "hold_key":
       return handleHoldKey(adapter, a, overrides, subGates);
@@ -3788,13 +4150,16 @@ async function dispatchAction(
       return handleLeftMouseUp(adapter, overrides, subGates);
 
     case "open_application":
-      return handleOpenApplication(adapter, a, overrides);
+      return handleOpenApplication(adapter, a, overrides, subGates);
 
     case "switch_display":
-      return handleSwitchDisplay(adapter, a, overrides);
+      return handleSwitchDisplay(adapter, a, overrides, subGates);
 
     case "list_granted_applications":
       return handleListGrantedApplications(overrides);
+
+    case "set_background_mode":
+      return handleSetBackgroundMode(a, overrides, subGates);
 
     case "release_lock":
       return handleReleaseLock(overrides);

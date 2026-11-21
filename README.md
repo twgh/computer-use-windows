@@ -1,4 +1,4 @@
-# Windows 电脑使用 Skill 0.9.0
+# Windows 电脑使用 Skill 1.0.0
 
 ## 安装方式
 
@@ -6,7 +6,7 @@
 
 ## 这个项目是什么
 
-一个 Windows 桌面控制的 skill，同时是自带 MCP server 的独立 runtime：截图、鼠标、键盘、应用启动、窗口与显示器映射、剪贴板，共 25 个工具（逐个见「暴露的 MCP 工具」）。给 agent 的入口是 `SKILL.md`。
+一个 Windows 桌面控制的 skill，同时是自带 MCP server 的独立 runtime：截图、鼠标、键盘、应用启动、窗口与显示器映射、剪贴板，共 26 个工具（逐个见「暴露的 MCP 工具」）。给 agent 的入口是 `SKILL.md`。
 
 跟同类实现的差别在两处：
 
@@ -44,7 +44,7 @@
 
 ## 暴露的 MCP 工具
 
-共 25 个（`teach_*` 系列在当前 CLI host 下不注册）：
+共 26 个（`teach_*` 系列在当前 CLI host 下不注册）：
 
 | 分类 | 工具 |
 | --- | --- |
@@ -169,6 +169,7 @@ flowchart LR
 | --- | --- | --- | --- |
 | `COMPUTER_USE_ENABLED` | `0` 禁用 | 启用 | 全局开关；禁用时工具列表为空 |
 | `COMPUTER_USE_COORDINATE_MODE` | `pixels` \| `normalized_0_100` | `pixels` | 坐标语义 |
+| `COMPUTER_USE_BACKGROUND` | `1` 开启 | **关闭** | 后台窗口模式（启动默认值）：输入 PostMessage 投递到选定目标窗口、截图抓窗口客户区，用户键鼠与前台不被占用；`set_background_mode` 工具可运行时切换免重启（见 SKILL.md「后台模式」） |
 | `COMPUTER_USE_DEBUG` | `1` 开启 | 关闭 | 调试日志输出到 stderr |
 | `COMPUTER_USE_LOCK_IDLE_SECS` | 非负整数 | `300` | 会话锁空闲接管阈值（秒）；持有者闲置超过该时长后其他会话可接管，`0` 禁用接管 |
 | `COMPUTER_USE_GRANT_FILE` | 文件路径 | `%USERPROFILE%/.computer-use-windows/grants.json` | CLI 子命令授权状态的存放位置（测试用 `%TEMP%` 下的路径隔离真实状态） |
@@ -221,6 +222,15 @@ Windows 不像 macOS 那样需要 Accessibility / Screen Recording 授权弹窗�
 - 截图分辨率由消费方模型的输入预算决定（长边 1568px，且 `ceil(w/28)×ceil(h/28) ≤ 1568`）。2560x1600 的屏实际得到 1389x868，因此小字号文本要配合 `zoom` 阅读。可用 `COMPUTER_USE_IMAGE_MAX_PX` / `COMPUTER_USE_IMAGE_MAX_TOKENS` 调整，但请先读 [0.4.0：图像预算可配置](#0.4.0：图像预算可配置) 一节的前提说明。**这些数字是运行者侧实现细节，不是给模型的换算依据**：模型只把截图图像上读到的像素原样传回，server 完成映射，每个工具结果都会用 `[COORD FRAME]` 提醒这一点。截图默认保持干净（适合 UI 开发 / 视觉审查）；需要精确定位时可设 `COMPUTER_USE_COORD_GRID=1` 叠加淡坐标网格，标签数字就是该传的图像像素坐标。
 
 ## 更新日志
+
+### 1.0.0：新增后台键鼠与窗口截图模式
+
+- **后台模式（`COMPUTER_USE_BACKGROUND=1`）。** 输入以窗口消息（PostMessage）定向投递到 `open_application` 选定的目标窗口，截图经 PrintWindow 抓取该窗口客户区 —— agent 自测桌面应用时**不再占用前台**，用户键鼠与焦点全程不受影响。目标窗口按 bundleId 每次调用重新解析（应用重启免疫）；点击投到坐标处最深子控件，文本经 `WM_CHAR` 原生输入（中文免 IME）；`open_application` 在该模式变为「选定目标窗口」（不启动、不抢焦点）。**坐标数学零改动**：窗口截图以客户区原点/尺寸承载坐标帧，`scaleCoord` 原样产出客户区坐标。
+- **报毒边界是刻意的交付边界。** 整条后台路径零注入、零钩子、零驱动、无加壳 —— 与前台模式的 SendInput 同风险等级。大漠插件报毒的根源（DLL 注入 / DirectX 钩子 / 驱动）明确不做，代价是 DirectX 渲染应用与 `GetAsyncKeyState` 轮询型应用不响应投递消息；`SKILL.md`「后台模式」与 `references/troubleshooting.md`「后台模式不生效」写清了边界与处置。
+- **PrintWindow 全黑帧的 WGC 兜底。** GPU 渲染窗口抓到均匀黑帧时自动尝试 Windows Graphics Capture（OBS 同款机制，纯用户态）；`windows-capture` 为**可选依赖**（不进 `requirements.txt`，自举指纹不变），未安装时黑帧报 `capture_failed` 并引导安装。
+- **UIPI 预检改定向目标窗口**。PostMessage 对提权窗口「成功但静默丢弃」，runtime 在投递前检查目标进程提权状态并显式报错，不再让动作无声消失；最小化窗口以 `SW_SHOWNOACTIVATE` 无焦点恢复。
+- **实机验收**：WinUI3 记事本被遮挡状态下绑定 → 后台截图 → 投递点击聚焦编辑区 → `WM_CHAR` 输入「bg test 你好」（标题与正文均出现，状态栏 10 个字符）→ **真实光标全程未动**。helper 纯逻辑测试（lParam/VK/黑帧判定/VK_MAP 全覆盖）、TS 单测（模式文案与前台互不污染）、CLI 集成（后台无绑定时拒绝截屏）同步加入。
+- **运行时切换免重启。** `set_background_mode {background}` 工具让会话内直接切换前后台模式（env 只是启动默认值）：门控与截图目标下一次调用即生效，工具描述在下次 `tools/list` 重建，`[COORD FRAME]` 提醒按当前模式逐轮下发。两种模式共用同一套授权白名单与档位，切换不放大权限；该工具与 `release_lock` 同属「只检查不获取锁」的 defer 集合。工具总数 25 → 26。
 
 ### 0.9.0：新增 CLI 只读子命令，无 MCP 的客户端也能截图排障
 

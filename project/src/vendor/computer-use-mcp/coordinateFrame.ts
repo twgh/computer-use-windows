@@ -29,14 +29,28 @@ export const COORD_RULE =
   "Use the pixel you read directly off the last full-screen screenshot image, verbatim. " +
   "Never apply any conversion (no DPI, resolution, or resize math) — the server maps image pixels to the screen.";
 
+/** Background-window mode: the coordinate frame is the target window's client area. */
+export const COORD_RULE_BACKGROUND =
+  "Use the pixel you read directly off the last screenshot of the target window, verbatim. " +
+  "Never apply any conversion (no DPI, resolution, or resize math) — the server maps image pixels into that window.";
+
 /** `normalized_0_100` has no image-pixel space; say so instead of "scaling". */
 export const COORD_RULE_NORMALIZED =
   "Coordinates are percentages (0-100) of the target display. Send them verbatim; never convert them to or from pixel values.";
 
-export function coordinateReminder(mode: CoordinateMode): string {
-  return `[COORD FRAME] ${
-    mode === "normalized_0_100" ? COORD_RULE_NORMALIZED : COORD_RULE
-  }`;
+/** normalized + background: percentages live in the window's client area. */
+export const COORD_RULE_NORMALIZED_BACKGROUND =
+  "Coordinates are percentages (0-100) of the target window's client area. Send them verbatim; never convert them to or from pixel values.";
+
+export function coordinateReminder(mode: CoordinateMode, backgroundWindow?: boolean): string {
+  const rule = backgroundWindow
+    ? mode === "normalized_0_100"
+      ? COORD_RULE_NORMALIZED_BACKGROUND
+      : COORD_RULE_BACKGROUND
+    : mode === "normalized_0_100"
+      ? COORD_RULE_NORMALIZED
+      : COORD_RULE;
+  return `[COORD FRAME] ${rule}`;
 }
 
 /**

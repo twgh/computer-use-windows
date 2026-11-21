@@ -28,7 +28,7 @@ import type {
 } from './vendor/computer-use-mcp/types.js'
 import { filterAppsForDescription } from './computer-use/appNames.js'
 import { getComputerUseHostAdapter } from './computer-use/hostAdapter.js'
-import { getChicagoCoordinateMode } from './computer-use/gates.js'
+import { getBackgroundMode, getChicagoCoordinateMode } from './computer-use/gates.js'
 import { listWindowApps } from './computer-use/windowApps.js'
 import { createSessionContext, type SessionSeed } from './session.js'
 
@@ -49,7 +49,10 @@ export interface ComputerUseRuntime {
   /** Session state bag. Shared with every transport bound to this runtime. */
   readonly context: ComputerUseSessionContext
   readonly coordinateMode: CoordinateMode
-  /** Tool list with this machine's installed apps spliced into `request_access`. */
+  /** Background-window mode, read fresh — `set_background_mode` flips it. */
+  getBackgroundMode(): boolean
+  /** Tool list for the CURRENT mode; rebuilt when the mode flipped since the
+   *  last tools/list. */
   readonly tools: ReturnType<typeof buildComputerUseTools>
   /** Kill switch, read fresh. Mirrors the `tools/list` gate. */
   isDisabled(): boolean
@@ -102,13 +105,14 @@ export async function getInstalledAppNames(): Promise<string[] | undefined> {
 export function finalizeToolResult(
   raw: CuCallToolResult,
   coordinateMode: CoordinateMode,
+  backgroundWindow = false,
 ): CuToolReply {
   const { screenshot: _blob, ...reply } = raw
   return {
     ...reply,
     content: [
       ...(reply.content ?? []),
-      { type: 'text' as const, text: coordinateReminder(coordinateMode) },
+      { type: 'text' as const, text: coordinateReminder(coordinateMode, backgroundWindow) },
     ],
   }
 }
@@ -125,11 +129,12 @@ export async function createComputerUseRuntime(seed?: SessionSeed): Promise<Comp
   // Enumerate BEFORE binding: `request_access`'s description enumerates this
   // machine's apps, and only the executor can answer that round trip.
   const installedAppNames = await getInstalledAppNames()
-  const tools = buildComputerUseTools(
-    adapter.executor.capabilities,
-    coordinateMode,
-    installedAppNames,
-  )
+  // Tool descriptions are mode-flavoured (frontmost vs target-window wording),
+  // and `set_background_mode` can flip the mode at runtime — so the list is
+  // rebuilt lazily whenever the mode differs from the last build. Pure object
+  // literals: rebuilding is effectively free.
+  let cachedTools: ReturnType<typeof buildComputerUseTools> | undefined
+  let cachedToolsMode: boolean | undefined
   // Bound exactly once. A second `bindSessionContext` would give the process a
   // second last-screenshot cell, and after the first capture the two would
   // disagree about which frame coordinates refer to — the click that follows a
@@ -141,10 +146,23 @@ export async function createComputerUseRuntime(seed?: SessionSeed): Promise<Comp
     adapter,
     context,
     coordinateMode,
-    tools,
+    getBackgroundMode: () => getBackgroundMode(),
+    get tools() {
+      const mode = getBackgroundMode()
+      if (cachedToolsMode !== mode || !cachedTools) {
+        cachedTools = buildComputerUseTools(
+          adapter.executor.capabilities,
+          coordinateMode,
+          installedAppNames,
+          mode,
+        )
+        cachedToolsMode = mode
+      }
+      return cachedTools
+    },
     isDisabled: () => adapter.isDisabled(),
     invokeRaw,
     invoke: async (name, args) =>
-      finalizeToolResult(await invokeRaw(name, args ?? {}), coordinateMode),
+      finalizeToolResult(await invokeRaw(name, args ?? {}), coordinateMode, getBackgroundMode()),
   }
 }

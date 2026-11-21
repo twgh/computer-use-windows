@@ -2,7 +2,7 @@
 
 本文件是 `SKILL.md` 的深度参考：逐个工具的参数与返回结构、`computer_batch` 动作 schema、错误码表。
 
-共 25 个工具。`teach_step` / `teach_batch` / `request_teach_access` 仅在 capabilities 带 `teachMode` 时注册，当前 CLI host 未开启，因此不可用。
+共 26 个工具。`teach_step` / `teach_batch` / `request_teach_access` 仅在 capabilities 带 `teachMode` 时注册，当前 CLI host 未开启，因此不可用。
 
 ## 通用约定
 
@@ -71,6 +71,20 @@
 - 锁被**其他**会话持有 → 在门控处返回 `cu_lock_held` 错误（释放别人的锁既不可能也无意义）。
 - 释放后如需继续操作桌面，直接调用任意动作工具即可 —— 锁空闲时会自动重新获取。
 - 该工具只检查锁、从不获取锁（与 `request_access` 同属 defer 集合）。
+
+### `set_background_mode`
+
+`background: boolean`（必填）。运行时切换输入与截图的投递方式，**下一次调用即生效**，无需重启 server；`COMPUTER_USE_BACKGROUND` 环境变量只决定启动默认值。
+
+- `background: true` → 后台模式：输入 PostMessage 投递到目标窗口、截图抓该窗口客户区，用户键鼠与前台不被占用。首次使用必须先 `open_application` 选定目标窗口，再 `screenshot`。
+- `background: false` → 前台模式（默认）：输入走真实鼠标键盘，截图抓显示器，`open_application` 置前应用。
+
+行为与注意：
+
+- 两种模式的门控是同一套授权白名单与档位，切换**不会**扩大本会话能做的事，只改变投递目标。
+- 已绑定的目标窗口会被保留：切走再切回，绑定仍有效。
+- 切换后行为立即改变；工具**描述**文案在下一次 `tools/list` 时刷新（客户端重连或重新拉取工具列表）。
+- 只检查锁、从不获取锁（defer 集合成员）；computer_batch 内不可用。
 
 ## 截图
 

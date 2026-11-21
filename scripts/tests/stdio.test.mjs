@@ -131,10 +131,10 @@ test("initialize carries instructions naming request_access as the prerequisite"
   assert.match(instructions, /Never apply any conversion/);
 });
 
-test("tools/list exposes all 25 tools", async () => {
+test("tools/list exposes all 26 tools", async () => {
   const list = await rpc("tools/list", {});
   const names = list.result.tools.map((tool) => tool.name);
-  assert.equal(names.length, 25, `got ${names.length}: ${names.join(", ")}`);
+  assert.equal(names.length, 26, `got ${names.length}: ${names.join(", ")}`);
   for (const expected of [
     "request_access",
     "list_granted_applications",
@@ -245,4 +245,27 @@ test("release_lock gives the desktop back", async (t) => {
   const response = await callTool("release_lock", {});
   if (skipIfLocked(response, t)) return;
   assert.ok(!isError(response), textOf(response));
+});
+
+test("set_background_mode flips routing without a restart", async (t) => {
+  const on = await callTool("set_background_mode", { background: true });
+  if (skipIfLocked(on, t)) return;
+  assert.ok(!isError(on), textOf(on));
+
+  // Grants exist from earlier tests, so the screenshot now reaches the
+  // background branch and must demand a bound target — proof the gates
+  // re-routed without a restart.
+  const bg = await callTool("screenshot", {});
+  if (skipIfLocked(bg, t)) return;
+  assert.ok(isError(bg), textOf(bg));
+  assert.match(textOf(bg), /No target window is selected/);
+
+  // Switch back and prove the FOREGROUND branch is live again: an unknown
+  // monitor gets the monitor-resolution error, not the bg "not available".
+  const off = await callTool("set_background_mode", { background: false });
+  assert.ok(!isError(off), textOf(off));
+  const fg = await callTool("switch_display", { display: "Display 999 · nope" });
+  if (skipIfLocked(fg, t)) return;
+  assert.ok(isError(fg), textOf(fg));
+  assert.doesNotMatch(textOf(fg), /not available in background mode/);
 });

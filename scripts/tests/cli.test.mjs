@@ -257,3 +257,38 @@ test("grantStore: round trip, overwrite, malformed and expired files", async (t)
   const seed3 = await loadGrantSeed();
   assert.equal(seed3.allowedApps.length, 1, "TTL=0 disables expiry");
 });
+
+test("background mode refuses capture until a window is selected", (t) => {
+  // COMPUTER_USE_BACKGROUND=1 routes input/capture to the bound window. With
+  // something granted but nothing bound, screenshot must fail with guidance
+  // instead of touching the user's screen — the background branch end to end,
+  // without touching any real window.
+  const grants = grantFileFor("bg.json");
+  const request = runCall(
+    [
+      "request_access",
+      "--apps",
+      "Windows PowerShell",
+      "--reason",
+      "cli test: background no-target error",
+    ],
+    grants,
+  );
+  if (isLockHeld(request)) {
+    t.skip("desktop lock held by another agent session");
+    return;
+  }
+  assert.equal(request.status, 0, request.stdout + request.stderr);
+
+  const result = runCall(["screenshot"], grants, { COMPUTER_USE_BACKGROUND: "1" });
+  if (isLockHeld(result)) {
+    t.skip("desktop lock held by another agent session");
+    return;
+  }
+  assert.equal(result.status, 1);
+  const envelope = parseEnvelope(result);
+  assert.equal(envelope.isError, true);
+  assert.match(firstText(envelope), /No target window is selected/);
+  assert.match(firstText(envelope), /open_application/);
+  assert.match(lastBlockText(envelope), /^\[COORD FRAME\]/);
+});

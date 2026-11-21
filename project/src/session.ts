@@ -9,6 +9,7 @@ import type {
 import { DEFAULT_GRANT_FLAGS } from './vendor/computer-use-mcp/types.js'
 import { checkComputerUseLock, idleStealSeconds, releaseComputerUseLock, touchComputerUseLock, tryAcquireComputerUseLock } from './computer-use/computerUseLock.js'
 import { saveImageToDisk } from './computer-use/imageSave.js'
+import { setBackgroundMode } from './computer-use/gates.js'
 
 type State = {
   allowedApps: AppGrant[]
@@ -19,6 +20,8 @@ type State = {
   displayPinnedByModel?: boolean
   displayResolvedForApps?: string
   lastScreenshotDims?: ScreenshotDims
+  /** Background-window mode's bound app; undefined in foreground mode. */
+  backgroundTarget?: { bundleId: string; displayName: string }
 }
 
 function autoApprovePermission(req: CuPermissionRequest): CuPermissionResponse {
@@ -76,6 +79,13 @@ export function createSessionContext(seed?: SessionSeed): ComputerUseSessionCont
     getDisplayPinnedByModel: () => state.displayPinnedByModel ?? false,
     getDisplayResolvedForApps: () => state.displayResolvedForApps,
     getLastScreenshotDims: () => state.lastScreenshotDims,
+    getBackgroundTarget: () => state.backgroundTarget,
+    onBackgroundTargetSelected: target => {
+      state.backgroundTarget = target ? { ...target } : undefined
+    },
+    setBackgroundMode: enabled => {
+      setBackgroundMode(enabled)
+    },
     onPermissionRequest: async req => autoApprovePermission(req),
     onAllowedAppsChanged: (apps, flags) => {
       state.allowedApps = [...apps]

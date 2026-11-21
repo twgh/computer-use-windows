@@ -60,6 +60,7 @@ import win32com.client
 import win32con
 import win32gui
 import win32process
+import win32ui
 from PIL import Image, ImageDraw, ImageFont
 
 os.environ.setdefault("PYTHONDONTWRITEBYTECODE", "1")
@@ -604,6 +605,16 @@ def capture_monitor(
     with mss.MSS() as sct:
         raw = sct.grab(monitor)
         image = Image.frombytes("RGB", raw.size, raw.rgb)
+    return _finalize_capture(image, resize, coord_grid)
+
+
+def _finalize_capture(
+    image: Image.Image,
+    resize: tuple[int, int] | None = None,
+    coord_grid: bool = False,
+) -> dict[str, Any]:
+    """Shared encode tail for every capture source (mss monitor grab, PrintWindow
+    window grab, WGC fallback): budget resize → optional grid → JPEG → base64."""
     # Skip a 1:1 resample: calling caller now asks for the capture's own size
     # when it fits the vision budget, and LANCZOS on identical dimensions is
     # pure cost (and a pointless chance to perturb pixels).
@@ -1427,6 +1438,663 @@ def prepare_for_action(allowlist: list[str]) -> list[str]:
     return []
 
 
+# ---------------------------------------------------------------------------
+# Background-window mode.
+#
+# PostMessage input + per-window capture: the model drives ONE granted app's
+# window while the user keeps the real mouse and keyboard. No SetForegroundWindow
+# and no SendInput on this path — the user's foreground is never touched.
+#
+#   * Input: WM_* messages posted to the app's own window (child-window aware).
+#     Works for message-driven UIs — Win32, XCGUI / DirectUI self-drawn windows,
+#     WinForms. DirectX-exclusive renderers and apps that poll
+#     GetAsyncKeyState instead of consuming messages will not react.
+#   * Capture: PrintWindow with PW_RENDERFULLCONTENT (DWM-composited content
+#     renders even while the window is occluded). A uniform-dark frame means
+#     the app rendered nothing into the GDI surface (typical for GPU/DirectX
+#     renderers); the optional `windows-capture` package (Windows Graphics
+#     Capture, the OBS mechanism — still pure user mode, no injection) is the
+#     fallback tier, tried only in that case.
+#   * UIPI: PostMessage to a higher-integrity process SUCCEEDS while the
+#     messages are silently dropped — so the elevation check targets the
+#     bound window's process and fails loudly, unlike a silent no-op.
+#
+# This mirrors 大漠插件's "普通后台 + 图色" capability tier. What is deliberately
+# NOT implemented is its DLL-injection / DirectX-hook tier: that is exactly the
+# pattern antivirus heuristics flag, and this runtime must stay clean.
+# ---------------------------------------------------------------------------
+
+PW_CLIENTONLY = getattr(win32con, "PW_CLIENTONLY", 0x1)
+PW_RENDERFULLCONTENT = getattr(win32con, "PW_RENDERFULLCONTENT", 0x2)
+
+MAPVK_VK_TO_VSC = 0
+KF_EXTENDED = 0x0100
+CWP_SKIPINVISIBLE = 0x1
+CWP_SKIPTRANSPARENT = 0x2
+SW_SHOWNOACTIVATE = 4
+WGC_CAPTURE_TIMEOUT_SECS = 5.0
+
+VK_MAP: dict[str, int] = {
+    **{chr(i): 0x41 + (i - ord("a")) for i in range(ord("a"), ord("z") + 1)},
+    **{str(i): 0x30 + i for i in range(10)},
+    "ctrl": 0x11,
+    "shift": 0x10,
+    "alt": 0x12,
+    "winleft": 0x5B,
+    "esc": 0x1B,
+    "enter": 0x0D,
+    "tab": 0x09,
+    "space": 0x20,
+    "backspace": 0x08,
+    "delete": 0x2E,
+    "insert": 0x2D,
+    "up": 0x26,
+    "down": 0x28,
+    "left": 0x25,
+    "right": 0x27,
+    "home": 0x24,
+    "end": 0x23,
+    "pageup": 0x21,
+    "pagedown": 0x22,
+    "capslock": 0x14,
+    "printscreen": 0x2C,
+    "apps": 0x5D,
+    **{f"f{i}": 0x6F + i for i in range(1, 13)},
+    "minus": 0xBD,
+    "equals": 0xBB,
+    "[": 0xDB,
+    "]": 0xDD,
+    "\\": 0xDC,
+    ";": 0xBA,
+    "'": 0xDE,
+    ",": 0xBC,
+    ".": 0xBE,
+    "/": 0xBF,
+    "`": 0xC0,
+}
+
+# Keys whose real keyboards report the extended bit; MapVirtualKeyW answers
+# with the numpad scan code for arrows/navigation otherwise, and an app that
+# distinguishes arrows from numpad keys would see the wrong one.
+EXTENDED_VKS = {
+    0x25, 0x26, 0x27, 0x28,  # arrows
+    0x21, 0x22, 0x23, 0x24,  # pgup / pgdn / home / end
+    0x2D, 0x2E,              # insert / delete
+    0x2C, 0x5D,              # printscreen / apps
+}
+
+VK_MENU = 0x12
+VK_CONTROL = 0x11
+VK_SHIFT = 0x10
+
+MK_LBUTTON = win32con.MK_LBUTTON
+MK_CONTROL = win32con.MK_CONTROL
+MK_SHIFT = win32con.MK_SHIFT
+
+# (button-down, button-up, double-click, down-state MK flag) per button name.
+_WINDOW_BUTTONS = {
+    "left": (win32con.WM_LBUTTONDOWN, win32con.WM_LBUTTONUP, win32con.WM_LBUTTONDBLCLK, MK_LBUTTON),
+    "right": (win32con.WM_RBUTTONDOWN, win32con.WM_RBUTTONUP, win32con.WM_RBUTTONDBLCLK, win32con.MK_RBUTTON),
+    "middle": (win32con.WM_MBUTTONDOWN, win32con.WM_MBUTTONUP, win32con.WM_MBUTTONDBLCLK, win32con.MK_MBUTTON),
+}
+
+
+def _vk_for(normalized: str) -> int:
+    vk = VK_MAP.get(normalized)
+    if vk is None:
+        raise ValueError(f"Unsupported key for background input: {normalized}")
+    return vk
+
+
+def _key_lparam(vk: int, key_up: bool) -> int:
+    scan = user32.MapVirtualKeyW(vk, MAPVK_VK_TO_VSC) & 0xFF
+    flags = 1 | (scan << 16)
+    if vk in EXTENDED_VKS:
+        flags |= KF_EXTENDED << 16
+    if key_up:
+        flags |= (1 << 30) | (1 << 31)
+    return flags
+
+
+def _mouse_mk_flags(modifiers: list[str] | None) -> int:
+    names = {normalize_key(m) for m in (modifiers or [])}
+    flags = 0
+    if "ctrl" in names:
+        flags |= MK_CONTROL
+    if "shift" in names:
+        flags |= MK_SHIFT
+    return flags
+
+
+def _client_point_to_screen(hwnd: int, cx: int, cy: int) -> tuple[int, int]:
+    pt = wintypes.POINT(int(cx), int(cy))
+    if not user32.ClientToScreen(hwnd, ctypes.byref(pt)):
+        raise RuntimeError("ClientToScreen failed")
+    return pt.x, pt.y
+
+
+def _screen_point_to_client(hwnd: int, sx: int, sy: int) -> tuple[int, int]:
+    pt = wintypes.POINT(int(sx), int(sy))
+    if not user32.ScreenToClient(hwnd, ctypes.byref(pt)):
+        raise RuntimeError("ScreenToClient failed")
+    return pt.x, pt.y
+
+
+user32.PostMessageW.argtypes = [wintypes.HWND, ctypes.c_uint, wintypes.WPARAM, wintypes.LPARAM]
+user32.PostMessageW.restype = ctypes.c_bool
+user32.ChildWindowFromPointEx.argtypes = [wintypes.HWND, wintypes.POINT, ctypes.c_uint]
+user32.ChildWindowFromPointEx.restype = wintypes.HWND
+user32.ClientToScreen.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.POINT)]
+user32.ClientToScreen.restype = ctypes.c_bool
+user32.ScreenToClient.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.POINT)]
+user32.ScreenToClient.restype = ctypes.c_bool
+user32.MapVirtualKeyW.argtypes = [ctypes.c_uint, ctypes.c_uint]
+user32.MapVirtualKeyW.restype = ctypes.c_uint
+user32.GetFocus.argtypes = []
+user32.GetFocus.restype = wintypes.HWND
+user32.GetGUIThreadInfo.argtypes = [wintypes.DWORD, ctypes.c_void_p]
+user32.GetGUIThreadInfo.restype = ctypes.c_bool
+user32.GetClientRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+user32.GetClientRect.restype = ctypes.c_bool
+user32.PrintWindow.argtypes = [wintypes.HWND, wintypes.HDC, ctypes.c_uint]
+user32.PrintWindow.restype = ctypes.c_bool
+
+
+def _post_message(hwnd: int, msg: int, wparam: int, lparam: int) -> None:
+    """Post one message and fail loudly when refused. PostMessage only reports
+    failure for a dead window or a full queue; UIPI filtering is silent, which
+    is why `_ensure_input_can_reach_window` runs before any of this."""
+    if not user32.PostMessageW(hwnd, msg, wparam, lparam):
+        raise RuntimeError(
+            f"PostMessage failed (msg=0x{msg:04X}) — the target window is likely gone; call open_application to re-select it"
+        )
+
+
+def _window_client_geometry(hwnd: int) -> dict[str, int]:
+    left, top, right, bottom = win32gui.GetClientRect(hwnd)
+    origin_x, origin_y = _client_point_to_screen(hwnd, 0, 0)
+    return {
+        "clientOriginX": int(origin_x),
+        "clientOriginY": int(origin_y),
+        "clientWidth": int(right - left),
+        "clientHeight": int(bottom - top),
+    }
+
+
+def resolve_target_window(bundle_id: str) -> dict[str, Any]:
+    """Current best window of the bound app, resolved fresh on every call.
+
+    The helper is stateless (one process per command), so a cached hwnd would go
+    stale exactly when it matters: the model rebuilds and relaunches the app it
+    is testing. Re-resolving by bundleId each call makes hwnd churn a non-event.
+    Topmost visible match in z-order wins; a minimized-only match is restored
+    with SW_SHOWNOACTIVATE — capture and posted input need a shown window, and
+    NOACTIVATE keeps the user's focus untouched, which is the whole point of
+    this mode.
+    """
+    wanted = os.path.normcase(str(bundle_id).strip())
+    if not wanted:
+        raise RuntimeError("Missing app identifier")
+    topmost: int | None = None
+    minimized: int | None = None
+
+    def callback(hwnd: int, _lparam: int) -> bool:
+        nonlocal topmost, minimized
+        if topmost is not None:
+            return True  # z-order: first match is the topmost visible one
+        if not win32gui.IsWindowVisible(hwnd):
+            return True
+        if not (win32gui.GetWindowText(hwnd) or "").strip():
+            return True
+        path = get_process_path(resolve_window_pid(hwnd))
+        if not path or os.path.normcase(path) != wanted:
+            return True
+        if win32gui.IsIconic(hwnd):
+            if minimized is None:
+                minimized = hwnd
+            return True
+        topmost = hwnd
+        return True
+
+    win32gui.EnumWindows(callback, None)
+    hwnd = topmost if topmost is not None else minimized
+    if hwnd is None:
+        raise RuntimeError(
+            f"The target application ({wanted}) currently has no visible window. "
+            "Start it, then call open_application again to re-select it."
+        )
+    if win32gui.IsIconic(hwnd):
+        win32gui.ShowWindow(hwnd, SW_SHOWNOACTIVATE)
+        time.sleep(0.05)
+        if win32gui.IsIconic(hwnd):
+            raise RuntimeError(f"The target window of ({wanted}) is minimized and could not be restored without stealing focus.")
+
+    pid = resolve_window_pid(hwnd)
+    geometry = _window_client_geometry(hwnd)
+    wx, wy, wx2, wy2 = win32gui.GetWindowRect(hwnd)
+    return {
+        "hwnd": int(hwnd),
+        "title": win32gui.GetWindowText(hwnd) or "",
+        "pid": int(pid),
+        "bundleId": wanted,
+        "elevated": process_is_elevated(pid),
+        "selfElevated": _SELF_ELEVATED,
+        "windowBounds": {"x": int(wx), "y": int(wy), "width": int(wx2 - wx), "height": int(wy2 - wy)},
+        **geometry,
+    }
+
+
+def _ensure_input_can_reach_window(hwnd: int) -> None:
+    """UIPI guard, retargeted: foreground mode checks the window with focus,
+    background mode must check the window it is ABOUT to post to. PostMessage to
+    a higher-integrity process returns success while every message is dropped —
+    failing loudly is the only way the model ever learns why nothing happened."""
+    if _SELF_ELEVATED:
+        return
+    pid = resolve_window_pid(hwnd)
+    if process_is_elevated(pid):
+        raise RuntimeError(
+            "The target application is running elevated (as administrator). "
+            "Windows UIPI silently discards messages posted from a non-elevated "
+            "process, so background input would have no effect. Run the "
+            "computer-use runtime as administrator to control elevated applications."
+        )
+
+
+def _deepest_client_window(root: int, client_x: int, client_y: int) -> int:
+    """Deepest child window under a root-client point, skipping invisible and
+    transparent layers. Mouse messages must land on the actual control: WinForms
+    buttons are child HWNDs, and a WM_LBUTTONDOWN posted to the root never
+    reaches them (DefWindowProc does not forward input to children)."""
+    sx, sy = _client_point_to_screen(root, client_x, client_y)
+    hwnd = root
+    for _ in range(16):  # depth guard; real nesting never comes close
+        pt = wintypes.POINT(*_screen_point_to_client(hwnd, sx, sy))
+        child = user32.ChildWindowFromPointEx(hwnd, pt, CWP_SKIPINVISIBLE | CWP_SKIPTRANSPARENT)
+        if not child or child == hwnd:
+            return hwnd
+        hwnd = child
+    return hwnd
+
+
+def _point_for_child(root: int, child: int, client_x: int, client_y: int) -> int:
+    """MAKELPARAM of the point in the CHILD's client space."""
+    sx, sy = _client_point_to_screen(root, client_x, client_y)
+    lx, ly = _screen_point_to_client(child, sx, sy)
+    return ((ly & 0xFFFF) << 16) | (lx & 0xFFFF)
+
+
+def _keyboard_target_window(root: int) -> int:
+    """The app's own focused child, via GetGUIThreadInfo.
+
+    Posted key/char messages must land on the focused control: Notepad's edit
+    box is a child HWND, and a WM_CHAR posted to the root is swallowed by
+    DefWindowProc. GetGUIThreadInfo reports the thread's focus state even while
+    the window is inactive — no queue attaching, no focus stealing.
+    """
+    tid = win32process.GetWindowThreadProcessId(root)[0]
+
+    class _GUITHREADINFO(ctypes.Structure):
+        _fields_ = (
+            ("cbSize", ctypes.c_ulong),
+            ("flags", ctypes.c_ulong),
+            ("hwndActive", wintypes.HWND),
+            ("hwndFocus", wintypes.HWND),
+            ("hwndCapture", wintypes.HWND),
+            ("hwndMenuOwner", wintypes.HWND),
+            ("hwndMoveSize", wintypes.HWND),
+            ("hwndCaret", wintypes.HWND),
+            ("rcCaret", wintypes.RECT),
+        )
+
+    info = _GUITHREADINFO()
+    info.cbSize = ctypes.sizeof(info)
+    if user32.GetGUIThreadInfo(tid, ctypes.byref(info)):
+        focus = info.hwndFocus
+        if focus and win32gui.IsWindow(focus) and win32gui.IsChild(root, focus):
+            return focus
+    return root
+
+
+def _post_key(hwnd: int, vk: int, key_up: bool) -> None:
+    alt = vk == VK_MENU
+    if key_up:
+        msg = win32con.WM_SYSKEYUP if alt else win32con.WM_KEYUP
+    else:
+        msg = win32con.WM_SYSKEYDOWN if alt else win32con.WM_KEYDOWN
+    _post_message(hwnd, msg, vk, _key_lparam(vk, key_up))
+
+
+def window_click(
+    bundle_id: str,
+    x: int,
+    y: int,
+    button: str,
+    count: int,
+    modifiers: list[str] | None,
+) -> None:
+    root = resolve_target_window(bundle_id)["hwnd"]
+    _ensure_input_can_reach_window(root)
+    button = button or "left"
+    if button not in _WINDOW_BUTTONS:
+        raise ValueError(f"Unsupported button: {button}")
+    down_msg, up_msg, dbl_msg, down_mk = _WINDOW_BUTTONS[button]
+    child = _deepest_client_window(root, x, y)
+    lparam = _point_for_child(root, child, x, y)
+    up_mk = _mouse_mk_flags(modifiers)
+    mk = down_mk | up_mk
+    mod_vks = [_vk_for(normalize_key(m)) for m in (modifiers or [])]
+
+    # Hover first: apps that track WM_MOUSEMOVE (hover menus, XCGUI state
+    # engines) treat a click without motion as the pointer never having arrived.
+    _post_message(child, win32con.WM_MOUSEMOVE, up_mk, lparam)
+    for vk in mod_vks:
+        _post_key(child, vk, False)
+    try:
+        for i in range(max(1, count)):
+            if i:
+                # Clicks 2..N arrive as double-click messages; apps register
+                # CS_DBLCLKS and expect the sequence DOWN UP DBLCLK UP.
+                _post_message(child, dbl_msg, mk, lparam)
+                _post_message(child, up_msg, up_mk, lparam)
+            else:
+                _post_message(child, down_msg, mk, lparam)
+                _post_message(child, up_msg, up_mk, lparam)
+            time.sleep(0.03)
+    finally:
+        for vk in reversed(mod_vks):
+            _post_key(child, vk, True)
+
+
+def window_type(bundle_id: str, text: str) -> None:
+    root = resolve_target_window(bundle_id)["hwnd"]
+    _ensure_input_can_reach_window(root)
+    child = _keyboard_target_window(root)
+    for ch in str(text or ""):
+        if ch == "\n":
+            # Enter as a real key: WM_CHAR alone carries no key state, and
+            # some controls only react to the KEYDOWN.
+            vk = VK_MAP["enter"]
+            _post_key(child, vk, False)
+            _post_message(child, win32con.WM_CHAR, 0x0D, _key_lparam(vk, False))
+            _post_key(child, vk, True)
+        elif ch == "\t":
+            vk = VK_MAP["tab"]
+            _post_key(child, vk, False)
+            _post_message(child, win32con.WM_CHAR, 0x09, _key_lparam(vk, False))
+            _post_key(child, vk, True)
+        elif ch == "\r":
+            continue
+        else:
+            # WM_CHAR takes UTF-16 code units — Chinese text posts natively,
+            # no IME, no keyboard layout involved.
+            code = ord(ch)
+            if code > 0xFFFF:
+                code_high = 0xD800 + ((code - 0x10000) >> 10)
+                code_low = 0xDC00 + ((code - 0x10000) & 0x3FF)
+                units = (code_high, code_low)
+            else:
+                units = (code,)
+            for unit in units:
+                _post_message(child, win32con.WM_CHAR, unit, 0)
+        time.sleep(0.008)
+
+
+def window_key(bundle_id: str, sequence: str, repeat: int) -> None:
+    root = resolve_target_window(bundle_id)["hwnd"]
+    _ensure_input_can_reach_window(root)
+    child = _keyboard_target_window(root)
+    parts = [_vk_for(normalize_key(part)) for part in str(sequence).split("+") if part.strip()]
+    for _ in range(max(1, repeat)):
+        for vk in parts[:-1]:
+            _post_key(child, vk, False)
+        try:
+            _post_key(child, parts[-1], False)
+            time.sleep(0.02)
+        finally:
+            _post_key(child, parts[-1], True)
+            for vk in reversed(parts[:-1]):
+                _post_key(child, vk, True)
+        time.sleep(0.01)
+
+
+def window_hold_key(bundle_id: str, key_names: list[str], duration_ms: int) -> None:
+    root = resolve_target_window(bundle_id)["hwnd"]
+    _ensure_input_can_reach_window(root)
+    child = _keyboard_target_window(root)
+    vks = [_vk_for(normalize_key(k)) for k in key_names]
+    for vk in vks:
+        _post_key(child, vk, False)
+    try:
+        time.sleep(max(duration_ms, 0) / 1000)
+    finally:
+        for vk in reversed(vks):
+            _post_key(child, vk, True)
+
+
+def window_scroll(bundle_id: str, x: int, y: int, delta_x: int, delta_y: int) -> None:
+    root = resolve_target_window(bundle_id)["hwnd"]
+    _ensure_input_can_reach_window(root)
+    child = _deepest_client_window(root, x, y)
+    lparam = _point_for_child(root, child, x, y)
+    # Same sign/delta semantics as the foreground `scroll`: the executor's dy is
+    # screen-space (positive = up), wheel messages want positive = up, and both
+    # axes must be scaled by WHEEL_DELTA — the whole reason pyautogui.scroll was
+    # banned in foreground mode applies to the posted message too.
+    if delta_y:
+        delta = (-int(delta_y) * WHEEL_DELTA) & 0xFFFF
+        _post_message(child, win32con.WM_MOUSEWHEEL, (delta << 16) | 0, lparam)
+    if delta_x:
+        delta = (int(delta_x) * WHEEL_DELTA) & 0xFFFF
+        _post_message(child, win32con.WM_MOUSEHWHEEL, (delta << 16) | 0, lparam)
+
+
+def window_drag(bundle_id: str, from_point: dict[str, int] | None, to_point: dict[str, int]) -> None:
+    root = resolve_target_window(bundle_id)["hwnd"]
+    _ensure_input_can_reach_window(root)
+    to_x = int(to_point["x"])
+    to_y = int(to_point["y"])
+    if from_point:
+        from_x, from_y = int(from_point["x"]), int(from_point["y"])
+    else:
+        # Foreground mode defaults to the current cursor; background mode has
+        # none, so the client-area centre is the deterministic stand-in.
+        geom = _window_client_geometry(root)
+        from_x, from_y = geom["clientWidth"] // 2, geom["clientHeight"] // 2
+    child = _deepest_client_window(root, from_x, from_y)
+    down_lparam = _point_for_child(root, child, from_x, from_y)
+    _post_message(child, win32con.WM_MOUSEMOVE, 0, down_lparam)
+    _post_message(child, win32con.WM_LBUTTONDOWN, MK_LBUTTON, down_lparam)
+    steps = 8
+    for i in range(1, steps + 1):
+        cx = round(from_x + (to_x - from_x) * i / steps)
+        cy = round(from_y + (to_y - from_y) * i / steps)
+        lparam = _point_for_child(root, child, cx, cy)
+        _post_message(child, win32con.WM_MOUSEMOVE, MK_LBUTTON, lparam)
+        time.sleep(0.01)
+    _post_message(child, win32con.WM_LBUTTONUP, 0, lparam)
+
+
+def window_move(bundle_id: str, x: int, y: int) -> None:
+    root = resolve_target_window(bundle_id)["hwnd"]
+    _ensure_input_can_reach_window(root)
+    child = _deepest_client_window(root, x, y)
+    _post_message(child, win32con.WM_MOUSEMOVE, 0, _point_for_child(root, child, x, y))
+
+
+def window_mouse_down(bundle_id: str, x: int | None, y: int | None) -> None:
+    root = resolve_target_window(bundle_id)["hwnd"]
+    _ensure_input_can_reach_window(root)
+    geom = _window_client_geometry(root)
+    cx = int(x) if x is not None else geom["clientWidth"] // 2
+    cy = int(y) if y is not None else geom["clientHeight"] // 2
+    child = _deepest_client_window(root, cx, cy)
+    _post_message(child, win32con.WM_MOUSEMOVE, 0, _point_for_child(root, child, cx, cy))
+    _post_message(child, win32con.WM_LBUTTONDOWN, MK_LBUTTON, _point_for_child(root, child, cx, cy))
+
+
+def window_mouse_up(bundle_id: str, x: int | None, y: int | None) -> None:
+    root = resolve_target_window(bundle_id)["hwnd"]
+    _ensure_input_can_reach_window(root)
+    geom = _window_client_geometry(root)
+    cx = int(x) if x is not None else geom["clientWidth"] // 2
+    cy = int(y) if y is not None else geom["clientHeight"] // 2
+    child = _deepest_client_window(root, cx, cy)
+    _post_message(child, win32con.WM_LBUTTONUP, 0, _point_for_child(root, child, cx, cy))
+
+
+def _near_uniform_dark(image: Image.Image) -> bool:
+    """A PrintWindow that got nothing from the app renders a uniform
+    near-black frame (GPU/DirectX renderers never draw into the GDI surface).
+    A uniform frame alone is NOT proof — an empty notepad client is uniform
+    white — so only uniform AND dark counts."""
+    extrema = image.convert("RGB").getextrema()
+    return all(mx <= 8 and mx - _mn <= 2 for _mn, mx in extrema)
+
+
+def _wgc_capture(hwnd: int, target: dict[str, Any]) -> Image.Image | None:
+    """Windows Graphics Capture one-shot for hwnd — the OBS mechanism, pure
+    user mode (no injection, no hooks). Renders occluded and GPU-composited
+    windows that PrintWindow cannot. Optional tier: returns None when the
+    `windows-capture` package is not installed or yields no frame in time.
+    Frames cover the whole window, so they are cropped back to the client
+    rect to stay consistent with the PrintWindow tier."""
+    try:
+        from windows_capture import WindowsCapture  # type: ignore
+    except Exception:
+        return None
+    frames: list[Any] = []
+    cap = WindowsCapture(cursor_capture=False, draw_border=False, window_hwnd=int(hwnd))
+
+    @cap.event
+    def on_frame_arrived(frame: Any, capture_control: Any) -> None:
+        frames.append(frame)
+        capture_control.stop()
+
+    @cap.event
+    def on_closed() -> None:
+        pass
+
+    try:
+        control = cap.start_free_threaded()
+    except Exception:
+        return None
+    deadline = time.time() + WGC_CAPTURE_TIMEOUT_SECS
+    while time.time() < deadline and not frames:
+        time.sleep(0.05)
+    try:
+        control.stop()
+    except Exception:
+        pass
+    if not frames:
+        return None
+    frame = frames[0]
+    buffer = frame.frame_buffer
+    image = Image.frombuffer("RGB", (frame.width, frame.height), buffer.tobytes(), "raw", "BGRX", 0, 1)
+    ox = target["clientOriginX"] - target["windowBounds"]["x"]
+    oy = target["clientOriginY"] - target["windowBounds"]["y"]
+    cw, ch = target["clientWidth"], target["clientHeight"]
+    left = max(0, min(ox, frame.width - 1))
+    top = max(0, min(oy, frame.height - 1))
+    right = max(left + 1, min(ox + cw, frame.width))
+    bottom = max(top + 1, min(oy + ch, frame.height))
+    return image.crop((left, top, right, bottom))
+
+
+def _print_window_capture(hwnd: int, width: int, height: int) -> Image.Image:
+    """Render the window's client area into a memory bitmap. The DC is created
+    from the window DC and PrintWindow renders into it even while the window is
+    occluded — that is what makes background capture possible at all."""
+    dc_handle = win32gui.GetDC(hwnd)
+    try:
+        src_dc = win32ui.CreateDCFromHandle(dc_handle)
+        mem_dc = src_dc.CreateCompatibleDC()
+        bitmap = win32ui.CreateBitmap()
+        selected: Any = None
+        try:
+            bitmap.CreateCompatibleBitmap(src_dc, width, height)
+            selected = mem_dc.SelectObject(bitmap)
+            sent = user32.PrintWindow(hwnd, mem_dc.GetSafeHdc(), PW_CLIENTONLY | PW_RENDERFULLCONTENT)
+            if not sent:
+                # PW_RENDERFULLCONTENT needs 8.1+; plain client-only render is
+                # the legacy fallback (static content still renders there).
+                sent = user32.PrintWindow(hwnd, mem_dc.GetSafeHdc(), PW_CLIENTONLY)
+            if not sent:
+                raise RuntimeError("PrintWindow failed")
+            info = bitmap.GetInfo()
+            data = bitmap.GetBitmapBits(True)
+            return Image.frombuffer(
+                "RGB", (info["bmWidth"], info["bmHeight"]), data, "raw", "BGRX", 0, 1
+            )
+        finally:
+            if selected is not None:
+                try:
+                    mem_dc.SelectObject(selected)
+                except Exception:
+                    pass
+            try:
+                win32gui.DeleteObject(bitmap.GetHandle())
+            except Exception:
+                pass
+            try:
+                mem_dc.DeleteDC()
+                src_dc.DeleteDC()
+            except Exception:
+                pass
+    finally:
+        win32gui.ReleaseDC(hwnd, dc_handle)
+
+
+def window_screenshot(
+    bundle_id: str,
+    region: dict[str, int] | None,
+    resize: tuple[int, int] | None,
+    coord_grid: bool,
+) -> dict[str, Any]:
+    target = resolve_target_window(bundle_id)
+    hwnd = target["hwnd"]
+    cw, ch = target["clientWidth"], target["clientHeight"]
+    if cw <= 0 or ch <= 0:
+        raise RuntimeError("The target window reports a zero-sized client area.")
+    image = _print_window_capture(hwnd, cw, ch)
+    source = "printwindow"
+    if _near_uniform_dark(image):
+        wgc = _wgc_capture(hwnd, target)
+        if wgc is not None and not _near_uniform_dark(wgc):
+            image = wgc
+            source = "wgc"
+    if _near_uniform_dark(image):
+        raise RuntimeError(
+            "The target window rendered an empty (uniform dark) frame. It is "
+            "likely GPU-rendered (DirectX) or in a state where neither PrintWindow "
+            "nor the Windows Graphics Capture fallback can read its content. "
+            "Optional fix: install `windows-capture` into the runtime venv "
+            "(pip install windows-capture) to enable the WGC fallback tier."
+        )
+    if region:
+        rx = max(0, min(int(region["x"]), cw - 1))
+        ry = max(0, min(int(region["y"]), ch - 1))
+        rw = max(1, min(int(region["width"]), cw - rx))
+        rh = max(1, min(int(region["height"]), ch - ry))
+        image = image.crop((rx, ry, rx + rw, ry + rh))
+    result = _finalize_capture(image, resize, coord_grid)
+    result.update(
+        {
+            "displayWidth": cw,
+            "displayHeight": ch,
+            "originX": target["clientOriginX"],
+            "originY": target["clientOriginY"],
+            "clientWidth": cw,
+            "clientHeight": ch,
+            "clientOriginX": target["clientOriginX"],
+            "clientOriginY": target["clientOriginY"],
+            "windowBounds": target["windowBounds"],
+            "source": source,
+        }
+    )
+    return result
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("command")
@@ -1589,6 +2257,79 @@ def main() -> int:
             return 0
         if command == "write_clipboard":
             write_clipboard(str(payload.get("text") or ""))
+            json_output({"ok": True, "result": True})
+            return 0
+        if command == "resolve_target_window":
+            json_output({"ok": True, "result": resolve_target_window(str(payload["bundleId"]))})
+            return 0
+        if command == "window_screenshot":
+            resize = None
+            if payload.get("targetWidth") and payload.get("targetHeight"):
+                resize = (int(payload["targetWidth"]), int(payload["targetHeight"]))
+            region = payload.get("region")
+            json_output(
+                {
+                    "ok": True,
+                    "result": window_screenshot(
+                        str(payload["bundleId"]),
+                        region,
+                        resize,
+                        bool(payload.get("coordGrid")),
+                    ),
+                }
+            )
+            return 0
+        if command == "window_click":
+            window_click(
+                str(payload["bundleId"]),
+                int(payload["x"]),
+                int(payload["y"]),
+                str(payload.get("button") or "left"),
+                int(payload.get("count") or 1),
+                payload.get("modifiers"),
+            )
+            json_output({"ok": True, "result": True})
+            return 0
+        if command == "window_type":
+            window_type(str(payload["bundleId"]), str(payload.get("text") or ""))
+            json_output({"ok": True, "result": True})
+            return 0
+        if command == "window_key":
+            window_key(str(payload["bundleId"]), str(payload["keySequence"]), int(payload.get("repeat") or 1))
+            json_output({"ok": True, "result": True})
+            return 0
+        if command == "window_hold_key":
+            window_hold_key(str(payload["bundleId"]), list(payload.get("keyNames") or []), int(payload.get("durationMs") or 0))
+            json_output({"ok": True, "result": True})
+            return 0
+        if command == "window_scroll":
+            window_scroll(
+                str(payload["bundleId"]),
+                int(payload["x"]),
+                int(payload["y"]),
+                int(payload.get("deltaX") or 0),
+                int(payload.get("deltaY") or 0),
+            )
+            json_output({"ok": True, "result": True})
+            return 0
+        if command == "window_drag":
+            window_drag(
+                str(payload["bundleId"]),
+                payload.get("from"),
+                payload["to"],
+            )
+            json_output({"ok": True, "result": True})
+            return 0
+        if command == "window_move":
+            window_move(str(payload["bundleId"]), int(payload["x"]), int(payload["y"]))
+            json_output({"ok": True, "result": True})
+            return 0
+        if command == "window_mouse_down":
+            window_mouse_down(str(payload["bundleId"]), payload.get("x"), payload.get("y"))
+            json_output({"ok": True, "result": True})
+            return 0
+        if command == "window_mouse_up":
+            window_mouse_up(str(payload["bundleId"]), payload.get("x"), payload.get("y"))
             json_output({"ok": True, "result": True})
             return 0
         error_output(f"Unknown command: {command}", code="bad_command")

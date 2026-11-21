@@ -8,7 +8,7 @@
 
 ```text
 SKILL.md                           # 技能入口（agent 先读这个）
-references/tools.md                # 25 个工具的完整参数与返回结构
+references/tools.md                # 26 个工具的完整参数与返回结构
 references/runtime.md              # 本文件
 references/troubleshooting.md      # 常见故障的定位与处置
 project/package.json               # "type": "module" + 项目根锚点
@@ -39,11 +39,12 @@ project/runtime/requirements.txt   # venv 自举的依赖指纹
 | --- | --- | --- | --- |
 | `COMPUTER_USE_ENABLED` | `0` 关闭，其他值开启 | 开启 | 全局 kill switch；关闭时 `tools/list` 返回空数组 |
 | `COMPUTER_USE_COORDINATE_MODE` | `pixels` \| `normalized_0_100` | `pixels` | 坐标语义；同时决定工具描述里呈现的坐标系文案 |
+| `COMPUTER_USE_BACKGROUND` | `1` 开启 | **关闭** | 后台窗口模式（启动默认值）：输入以 PostMessage 投递到 `open_application` 选定的目标窗口，截图抓该窗口客户区，用户键鼠与前台不被占用。运行时用 `set_background_mode` 工具切换，免重启；详见 `SKILL.md`「后台模式」 |
 | `COMPUTER_USE_DEBUG` | `1` 开启 | 关闭 | 调试日志到 stderr（前缀 `[computer-use]`） |
 
 **环境变量的生效边界**：所有变量都在 **server 进程启动时**从 MCP 配置的 `env` 注入，之后成为该进程 `process.env` 的副本。下文说的「每次调用 / 每次截图重新读取」，只是说代码没有把值缓存成模块常量，读的仍是这份副本 —— 运行中的进程看不到外部对配置或系统环境变量的修改。因此**改任何配置都要重启 server 进程**；常用做法是在 MCP 页面把该 server 关掉再打开（或点「重新连接」）；找不到 MCP 页面入口时重启客户端效果相同，两者都会新建进程（详见 `references/troubleshooting.md`「改了环境变量没有生效」）。只有进程内直接改 `process.env` 才可能免重启，普通用法做不到。
 
-`COMPUTER_USE_ENABLED` 与 `COMPUTER_USE_COORDINATE_MODE` 还在**进程启动加载配置时求值一次**，是真正的常量；其余开关至少在进程内是每次读取的，但对使用者而言同样需要重启。
+`COMPUTER_USE_ENABLED`、`COMPUTER_USE_COORDINATE_MODE` 与 `COMPUTER_USE_BACKGROUND` 还在**进程启动加载配置时求值一次**，是真正的常量（后台模式还决定工具描述与 `[COORD FRAME]` 文案，必须与执行层同源）；其余开关至少在进程内是每次读取的，但对使用者而言同样需要重启。
 
 坐标模式必须与工具描述保持一致：描述文案在构建工具清单时按同一常量固化，两者不一致会导致点击落点错误。
 
@@ -206,6 +207,16 @@ node <skill目录>/project/dist/cli.js call open_application --app Notepad
 | `open_app` | `bundleId` | `true` |
 | `read_clipboard` | — | 字符串 |
 | `write_clipboard` | `text` | `true` |
+| `resolve_target_window` | `bundleId` | `{hwnd, title, pid, elevated, selfElevated, clientOriginX/Y, clientWidth, clientHeight, windowBounds}`（后台模式：按 normcase exe 路径找最上可见窗口；最小化窗口以 `SW_SHOWNOACTIVATE` 无焦点恢复；无可见窗口报错） |
+| `window_screenshot` | `bundleId`、`region?{x,y,width,height}`（客户区像素）、`targetWidth?`、`targetHeight?` | `{base64, width, height, displayWidth/Height=客户区尺寸, originX/Y=客户区原点, clientWidth/Height, clientOriginX/Y, windowBounds, source: "printwindow"\|"wgc"}`（PrintWindow `PW_CLIENTONLY\|PW_RENDERFULLCONTENT`；全黑帧自动尝试 WGC 兜底，可选包 `windows-capture` 未安装则在错误里说明） |
+| `window_click` | `bundleId`、`x`、`y`（客户区像素）、`button`、`count`、`modifiers?` | `true`（PostMessage 投到坐标处最深子控件；第 2/3 次连击发 `WM_xBUTTONDBLCLK`；修饰键先 KEYDOWN 后 KEYUP） |
+| `window_type` | `bundleId`、`text` | `true`（`WM_CHAR` UTF-16 原生输入，中文免 IME；`\n`/`\t` 发真实按键序列） |
+| `window_key` | `bundleId`、`keySequence`、`repeat?` | `true`（`WM_KEYDOWN/UP`，lParam 带 scan code 与 extended 位；alt 走 `WM_SYSKEY*`） |
+| `window_hold_key` | `bundleId`、`keyNames`、`durationMs` | `true` |
+| `window_scroll` | `bundleId`、`x`、`y`、`deltaX?`、`deltaY?` | `true`（`WM_MOUSEWHEEL` / `WM_MOUSEHWHEEL`，delta×120，符号约定与前台 `scroll` 一致） |
+| `window_drag` | `bundleId`、`from?{x,y}`（缺省取客户区中心）、`to{x,y}` | `true`（MOVE→DOWN→插值 MOVE→UP，全程同一子控件） |
+| `window_move` | `bundleId`、`x`、`y` | `true`（`WM_MOUSEMOVE` 悬停） |
+| `window_mouse_down` / `window_mouse_up` | `bundleId`、`x?`、`y?`（缺省客户区中心） | `true` |
 
 ### 显示器对象
 
@@ -228,6 +239,7 @@ node <skill目录>/project/dist/cli.js call open_application --app Notepad
 
 - `normalized_0_100`：`x = round(rawX / 100 * display.width) + display.originX`。
 - `pixels`：`x = round(rawX * lastScreenshot.displayWidth / lastScreenshot.width) + lastScreenshot.originX`。比例用的是**截图尺寸**（含长边降采样），不是 `1/scaleFactor`；显示器几何取的是**截图时刻**的快照。
+- **后台模式**：公式不变，`display` 换成目标窗口客户区（`originX/Y` = `ClientToScreen(0,0)`，`displayWidth/Height` = 客户区尺寸，来自窗口截图快照）——换算结果即客户区坐标，直接随 payload 发给 `window_*` 命令。窗口截图原生分辨率抓取，`zoom` 在窗口上裁剪放大，比前台模式更清晰。
 - 无上一张截图：`dispatchAction` 的坐标帧校验直接拒绝（`bad_args`）；`scaleCoord` 内也不再有 `rawX / display.scaleFactor` 退化，缺锚点时抛错而不是猜一个落点。这个退化以前会给出"看起来点得动"的假反馈，反过来强化模型自己做 DPI 换算的习惯。
 
 坐标帧校验：检查无锚点、图像越界（错误文本明确"边界不是换算系数"）与百分比越界；每个工具结果末尾还会追加一条 `[COORD FRAME]` 文本块，重复"原样传图上的像素、禁止任何换算"的规则。消费坐标的工具：五种点击、`scroll`、`left_click_drag`（起点与终点）、`mouse_move`。`zoom` 的 `region` 单独用同一比例换算，且不改变坐标系。

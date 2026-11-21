@@ -154,13 +154,33 @@ server 已启动却返回空工具列表时：
 - **多屏时截图带有说明文本但只列出部分屏幕**：说明文本只在显示器 ≥ 2 块且（首次截图或目标屏变化）时出现，属预期行为。
 - **`save_to_disk: true` 没有拿到路径**：结果文本里会写明原因 —— 要么该会话没接上写盘能力（`save_to_disk was requested, but this session has no image writer wired`），要么写盘失败并附带系统错误（`Failed to save the image to disk: …`）。两种情况图像本体都照常返回，不会因落盘失败而丢图。目录 `%TEMP%\computer-use-windows\` 不存在时会自动创建。
 
-## 七、重置与清理
+## 七、后台模式不生效（COMPUTER_USE_BACKGROUND=1）
+
+### 点击 / 输入后目标应用毫无反应
+
+- **先确认应用类型**。消息驱动 UI（Win32、XCGUI / DirectUI 自绘窗口、WinForms）对投递消息正常响应；DirectX 渲染的游戏、以 `GetAsyncKeyState` 轮询输入的应用**天然不消费投递消息** —— 这类应用只能用前台模式。不要为它们引入注入式方案（报毒根源）。
+- **目标窗口是否最小化**：最小化时截图与输入不可用；runtime 会以 `SW_SHOWNOACTIVATE` 无焦点恢复并重试，恢复失败会显式报错。
+- **目标是否以管理员运行**：UIPI 会静默丢弃非提权进程投递的消息，runtime 在投递前预检目标进程提权状态并报错 —— 按提示以管理员运行 runtime。
+- **报「No target window is selected」**：还没绑定目标，先调 `open_application`（后台模式下即「选定目标窗口」，不抢焦点）。
+- **应用重启后失联**：目标窗口按 bundleId 在每次调用时重新解析，应用重启不影响；报「no visible window」说明应用确实没有可见窗口了，重新启动并再调 `open_application`。
+
+### window_screenshot 返回全黑帧 / capture_failed
+
+PrintWindow 对 GPU（DirectX）渲染的窗口抓不到内容（均匀黑帧）。runtime 会自动尝试 Windows Graphics Capture 兜底；若 venv 里没装可选包，错误里会说明。启用兜底：
+
+```bash
+project/.runtime/venv/Scripts/python.exe -m pip install windows-capture
+```
+
+该包是**可选依赖**，不在 `requirements.txt` 里（自举指纹不变）；未安装时 PrintWindow 层仍然可用，只对 GPU 渲染窗口失效。
+
+## 八、重置与清理
 
 - 重建 Python 环境：删除 `project/.runtime/venv` 与 `project/.runtime/requirements.sha256`。
 - 释放卡住的会话锁：删除 `%USERPROFILE%\.computer-use-windows\computer-use.lock`（确认无活动会话后再删）。
 - 清理 `save_to_disk` 产生的图：删除 `%TEMP%\computer-use-windows\` 整个目录即可，其中没有任何状态。
 
-## 八、排查时的硬性约束
+## 九、排查时的硬性约束
 
 - 不要在 skill 或 project 目录内创建临时文件（截图、JSON dump、日志、测试输出）。需要落盘时写入 `%TEMP%`，用完删除。
 - 不要为了绕过门控去调用 `open_application` 之外的手段模拟输入（shell、脚本、其他自动化库）。

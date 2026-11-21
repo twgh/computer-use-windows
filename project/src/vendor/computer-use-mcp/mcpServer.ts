@@ -26,7 +26,9 @@ import {
 
 import {
   COORD_RULE,
+  COORD_RULE_BACKGROUND,
   COORD_RULE_NORMALIZED,
+  COORD_RULE_NORMALIZED_BACKGROUND,
   coordinateReminder,
 } from "./coordinateFrame.js";
 import type { ScreenshotResult } from "./executor.js";
@@ -67,7 +69,28 @@ const DEFAULT_LOCK_HELD_MESSAGE =
  * active mode: telling a normalized-mode client to "read pixels off the image"
  * is exactly the kind of contradiction that starts a rescaling loop.
  */
-function serverInstructions(coordinateMode: CoordinateMode): string {
+function serverInstructions(coordinateMode: CoordinateMode, backgroundWindow: boolean): string {
+  if (backgroundWindow) {
+    return (
+      "Background desktop control for Windows: input is posted to ONE selected " +
+      "target window and screenshots capture its client area, so the user keeps " +
+      "the mouse and keyboard. Fixed order: (1) request_access with the apps you " +
+      "need and a one-sentence reason; (2) open_application with the app to " +
+      "drive — it selects the target window without taking focus; (3) " +
+      "screenshot; (4) act using the coordinate convention stated in the tool " +
+      "parameters. Every tool result repeats the coordinate rule in a [COORD " +
+      "FRAME] note: " +
+      (coordinateMode === "normalized_0_100"
+        ? COORD_RULE_NORMALIZED_BACKGROUND
+        : COORD_RULE_BACKGROUND) +
+      " Screenshots are downscaled, so use zoom to read small text. Message-based " +
+      "background input works for message-driven UIs (Win32, XCGUI/DirectUI, " +
+      "WinForms); DirectX-rendered apps and windows minimized at capture time may " +
+      "not cooperate. The computer-use skill that ships alongside this server " +
+      "documents the tiers, batching, and the mode's limits — load it before " +
+      "driving the desktop rather than trial-and-erroring against these tools."
+    );
+  }
   return (
     "Desktop control for Windows. Fixed order: (1) request_access with the apps " +
     "you need and a one-sentence reason — the user approves in one dialog, and " +
@@ -255,6 +278,7 @@ export function bindSessionContext(
       userDeniedBundleIds: ctx.getUserDeniedBundleIds(),
       coordinateMode,
       selectedDisplayId: ctx.getSelectedDisplayId(),
+      backgroundTarget: ctx.getBackgroundTarget?.(),
       displayPinnedByModel: ctx.getDisplayPinnedByModel?.(),
       displayResolvedForApps: ctx.getDisplayResolvedForApps?.(),
       lastScreenshot:
@@ -273,6 +297,8 @@ export function bindSessionContext(
       onResolvedDisplayUpdated: ctx.onResolvedDisplayUpdated,
       onDisplayPinned: ctx.onDisplayPinned,
       onDisplayResolvedForApps: ctx.onDisplayResolvedForApps,
+      onBackgroundTargetSelected: ctx.onBackgroundTargetSelected,
+      onBackgroundModeChanged: ctx.setBackgroundMode,
       onTeachModeActivated: ctx.onTeachModeActivated,
       onTeachStep: ctx.onTeachStep,
       onTeachWorking: ctx.onTeachWorking,
@@ -321,20 +347,31 @@ export function createComputerUseMcpServer(
    * with the MCP transport. `context` is then unused and may be omitted.
    */
   dispatch?: ToolDispatch,
+  /**
+   * Background-window mode, matching the flag the caller baked into `tools`.
+   * Boolean = startup-fixed; a FUNCTION is re-read per tool call so
+   * `set_background_mode` flips the per-result [COORD FRAME] note without a
+   * restart. The `initialize` instructions are built once and reflect the
+   * mode at construction — the per-call note is the authoritative story
+   * after a runtime flip.
+   */
+  backgroundWindow?: boolean | (() => boolean),
 ): Server {
   const { serverName, logger } = adapter;
+  const bgNow = (): boolean =>
+    typeof backgroundWindow === "function" ? backgroundWindow() : !!backgroundWindow;
 
   const server = new Server(
     // Reported over MCP `initialize`. Keep in step with package.json — the
     // vendor layer can't read it (no node:fs by design), so nothing enforces it.
-    { name: serverName, version: "0.9.0" },
+    { name: serverName, version: "1.0.0" },
     {
       capabilities: { tools: {}, logging: {} },
       // Surfaced to the model at initialize time, before any call. Agents that
       // skip the skill doc go straight for `screenshot` and hit an error they
       // have no context to interpret; this is the cheapest place to state the
       // fixed order up front.
-      instructions: serverInstructions(coordinateMode),
+      instructions: serverInstructions(coordinateMode, bgNow()),
     },
   );
 
@@ -345,7 +382,7 @@ export function createComputerUseMcpServer(
   // schema replaces the previous handler silently. One handler, one source.
   const toolList =
     tools ??
-    buildComputerUseTools(adapter.executor.capabilities, coordinateMode);
+    buildComputerUseTools(adapter.executor.capabilities, coordinateMode, undefined, bgNow());
 
   server.setRequestHandler(ListToolsRequestSchema, async () =>
     adapter.isDisabled() ? { tools: [] } : { tools: toolList },
@@ -370,7 +407,10 @@ export function createComputerUseMcpServer(
           ...result,
           content: [
             ...(result.content ?? []),
-            { type: "text" as const, text: coordinateReminder(coordinateMode) },
+            {
+              type: "text" as const,
+              text: coordinateReminder(coordinateMode, bgNow()),
+            },
           ],
         };
       },

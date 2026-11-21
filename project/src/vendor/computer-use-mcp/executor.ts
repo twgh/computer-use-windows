@@ -34,6 +34,31 @@ export interface FrontmostApp {
   selfElevated?: boolean
 }
 
+/** The currently resolved target window of background mode. */
+export interface TargetWindowInfo {
+  bundleId: string
+  title: string
+  pid: number
+  elevated: boolean
+  selfElevated: boolean
+  /** Client-area origin in virtual-screen coordinates. */
+  clientOriginX: number
+  clientOriginY: number
+  clientWidth: number
+  clientHeight: number
+}
+
+/** Screenshot of the target window's client area, with its capture tier. */
+export interface WindowScreenshotResult extends ScreenshotResult {
+  /** Which tier produced the image (`wgc` = Windows Graphics Capture fallback). */
+  source: 'printwindow' | 'wgc'
+  clientWidth: number
+  clientHeight: number
+  /** Client-area origin in virtual-screen coordinates (mirrors originX/Y). */
+  clientOriginX: number
+  clientOriginY: number
+}
+
 export interface RunningApp {
   bundleId: string
   displayName: string
@@ -112,4 +137,45 @@ export interface ComputerExecutor {
   openApp(bundleId: string): Promise<OpenAppOutcome | void>
   readClipboard(): Promise<string>
   writeClipboard(text: string): Promise<void>
+
+  // ── Background-window mode ────────────────────────────────────────────
+  // Input is posted to the app's own window and capture reads the window's
+  // client area, so the user keeps the real mouse and keyboard. Coordinates
+  // are CLIENT pixels — scaleCoord produces them because the window
+  // screenshot reports origin = client origin and displayWidth/Height =
+  // client size, exactly like a monitor capture reports its monitor. Every
+  // method resolves the current window by bundleId on the helper side (no
+  // hwnd caching — the app under test gets rebuilt and relaunched, so hwnds
+  // churn by design).
+
+  /** Current best window of the app. Throws when none is visible. */
+  resolveTargetWindow(bundleId: string): Promise<TargetWindowInfo>
+  /** Client-area capture; `region` (client px) crops before budget resize. */
+  windowScreenshot(opts: {
+    bundleId: string
+    region?: { x: number; y: number; w: number; h: number }
+    targetWidth?: number
+    targetHeight?: number
+    coordGrid?: boolean
+  }): Promise<WindowScreenshotResult>
+  windowClick(
+    bundleId: string,
+    x: number,
+    y: number,
+    button: 'left' | 'right' | 'middle',
+    count: 1 | 2 | 3,
+    modifiers?: string[],
+  ): Promise<void>
+  windowType(bundleId: string, text: string): Promise<void>
+  windowKey(bundleId: string, keySequence: string, repeat?: number): Promise<void>
+  windowHoldKey(bundleId: string, keyNames: string[], durationMs: number): Promise<void>
+  windowScroll(bundleId: string, x: number, y: number, deltaX: number, deltaY: number): Promise<void>
+  windowDrag(
+    bundleId: string,
+    from: { x: number; y: number } | undefined,
+    to: { x: number; y: number },
+  ): Promise<void>
+  windowMoveMouse(bundleId: string, x: number, y: number): Promise<void>
+  windowMouseDown(bundleId: string, x?: number, y?: number): Promise<void>
+  windowMouseUp(bundleId: string, x?: number, y?: number): Promise<void>
 }

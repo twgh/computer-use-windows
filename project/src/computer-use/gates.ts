@@ -6,6 +6,29 @@ import { logWarn } from '../lib/log.js'
 const enabled = process.env.COMPUTER_USE_ENABLED !== '0'
 const coordinateMode = (process.env.COMPUTER_USE_COORDINATE_MODE as CoordinateMode | undefined) ?? 'pixels'
 
+/**
+ * Background-window mode: input is posted to the bound app's own window and
+ * screenshots capture that window's client area, so the user keeps the real
+ * mouse and keyboard while the agent tests an application.
+ *
+ * `COMPUTER_USE_BACKGROUND` is the STARTUP DEFAULT, read fresh on every call
+ * (flip the env + restart to change it the old way). `set_background_mode`
+ * flips it at RUNTIME through `setBackgroundMode` — the override wins until
+ * the process ends. Behaviour (gates, capture target, per-result [COORD
+ * FRAME] note) switches on the next call; tool DESCRIPTIONS rebuild on the
+ * next tools/list (runtime.ts caches per mode).
+ */
+let backgroundModeOverride: boolean | undefined
+
+export function getBackgroundMode(): boolean {
+  if (backgroundModeOverride !== undefined) return backgroundModeOverride
+  return process.env.COMPUTER_USE_BACKGROUND === '1'
+}
+
+export function setBackgroundMode(enabled: boolean | undefined): void {
+  backgroundModeOverride = enabled
+}
+
 export function getChicagoEnabled(): boolean {
   return enabled
 }
@@ -64,6 +87,7 @@ export function getChicagoSubGates(): CuSubGates {
     focusBeforeAction: focusBeforeActionEnabled(),
     autoTargetDisplay: process.env.COMPUTER_USE_AUTO_TARGET_DISPLAY !== '0',
     clipboardGuard: process.env.COMPUTER_USE_CLIPBOARD_GUARD !== '0',
+    backgroundWindow: getBackgroundMode(),
   }
 }
 

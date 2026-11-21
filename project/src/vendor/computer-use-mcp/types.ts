@@ -137,6 +137,16 @@ export interface CuSubGates {
    * a non-"click" app becomes frontmost, or at turn end.
    */
   clipboardGuard: boolean;
+  /**
+   * Background-window mode: input is posted to the bound app's own window
+   * (PostMessage) and screenshots capture that window's client area, so the
+   * user keeps the real mouse and keyboard. The frontmost gate, the
+   * raise-window prepare step and the screen-space hit-test are meaningless
+   * here — gates retarget to the bound app's grant/tier instead. Startup-
+   * locked (like the coordinate mode) because tool descriptions and the
+   * coordinate rule text are built once from it.
+   */
+  backgroundWindow: boolean;
 }
 
 // ----------------------------------------------------------------------------
@@ -352,6 +362,18 @@ export interface ComputerUseSessionContext {
   onResolvedDisplayUpdated?(displayId: number): void;
   onDisplayPinned?(displayId: number | undefined): void;
   onDisplayResolvedForApps?(sortedBundleIdsKey: string): void;
+  /**
+   * Background-window mode: the app whose window receives posted input and
+   * whose client area is captured. Set by `open_application` (which becomes
+   * "select the target window" in background mode), cleared with `undefined`.
+   * Read fresh per call by `bindSessionContext` into the overrides.
+   */
+  getBackgroundTarget?(): { bundleId: string; displayName: string } | undefined;
+  /** Write-through for the background target selection. */
+  onBackgroundTargetSelected?(target: { bundleId: string; displayName: string } | undefined): void;
+  /** Runtime toggle for background mode (the `set_background_mode` tool).
+   *  `COMPUTER_USE_BACKGROUND` is only the startup default. */
+  setBackgroundMode?(enabled: boolean): void;
   /** Called after each screenshot. Host persists for respawn survival. */
   onScreenshotCaptured?(dims: ScreenshotDims): void;
   /**
@@ -405,6 +427,22 @@ export interface ComputerUseOverrides {
   allowedApps: AppGrant[];
   grantFlags: CuGrantFlags;
   coordinateMode: CoordinateMode;
+
+  /**
+   * Background-window mode's bound app. `undefined` in foreground mode, and in
+   * background mode until `open_application` selects the window — every input
+   * action and screenshot then routes to that app's window instead of the
+   * foreground. Read fresh per call from the session context.
+   */
+  backgroundTarget?: { bundleId: string; displayName: string };
+
+  /** Write-through for the background target selection (sibling of
+   *  onResolvedDisplayUpdated). Undefined → the selection cannot persist. */
+  onBackgroundTargetSelected?: (target: { bundleId: string; displayName: string } | undefined) => void;
+
+  /** Runtime toggle wired to the host's background-mode state. Undefined →
+   *  `set_background_mode` reports the feature as unavailable. */
+  onBackgroundModeChanged?: (enabled: boolean) => void;
 
   /**
    * User-configured auto-deny list (Settings → Desktop app → Computer Use).
