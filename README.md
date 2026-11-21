@@ -112,6 +112,8 @@ python package_skill.py                # 生成 computer-use-windows.zip
 
 打包的是纯净的 skill 目录结构：顶层**只允许** `SKILL.md`、`references/`、`project/` 三项（白名单），`.github/`、CI 配置、`AGENTS.md`、`ARCHITECTURE.md`、`README.md`、`scripts/`、构建产物与本地运行时数据一律不进包。`scripts/tests/test_package_skill.py` 在发布前门禁里守着这条规则。
 
+本仓库与安装目录（默认 `~/.agents/skills/computer-use-windows`）分开开发时，用 `python scripts/sync_skill.py [目标目录] [--dry-run]` 一键同步：与打包共用同一份 `collect_files` 白名单和 `validate_bundle_entry` 门禁（旧 bundle 拒绝同步），覆盖式安装，白名单外的残留文件一并清掉（zip 升级只能覆盖自己带的文件，被删掉的文件靠同步语义清理），但安装目录的 `project/.runtime/`（自举 venv）刻意保留。目标目录已存在且没有 SKILL.md 时拒绝操作，防误删。
+
 ## 项目结构
 
 ```text
@@ -228,6 +230,7 @@ Windows 不像 macOS 那样需要 Accessibility / Screen Recording 授权弹窗�
 - **坐标锚点刻意不持久化。** 无截图 blob 时 `cursor_position` 退化为逻辑点，是文档化的降级行为；只持久化尺寸会引入陈旧帧失败模式，收益为零。
 - **测试流水线第 9 阶段 `cli.test.mjs`。** 端到端覆盖入口层拒绝、信封与退出码、跨进程授权链路、TTL 过期、`screenshot --save-to-disk` 出真 JPEG 路径且 stdout 无 base64；桌面锁冲突时跳过不失败，授权状态经 `COMPUTER_USE_GRANT_FILE` 隔离到 `%TEMP%`。
 - **venv 自举失败时报人话。** `py` 与 `python` 都无法执行时，错误不再是裸的 `code 9009: unknown error`，而是列出两次尝试的结果、指名两种真实成因（微软商店占位 stub 静默退出 9009、pyenv-win shim 无法被直接 spawn）与三种处置方式；`references/troubleshooting.md` 与 `SKILL.md` 前置条件同步。实机验收（pyenv-win 机器上全新安装）当场暴露的缺陷。
+- **`sync_skill.py` 本机同步。** 开发仓库改动后一条命令把与 zip 完全同形的 9 个文件装进本机安装目录：同一白名单、同一 bundle 门禁（旧 bundle 拒绝同步），白名单外残留文件清理（补上 zip 升级语义删不掉旧文件的缺口），`project/.runtime/` 自举 venv 与无 SKILL.md 的陌生目录均不触碰；`--dry-run` 可预览。
 - **分发文档自包含断言。** `validate_skill.py` 新增检查：`SKILL.md` 与 `references/*.md` 不得点名 `README.md` / `ARCHITECTURE.md` / `AGENTS.md` / `LICENSE` —— 这些文件被打包白名单排除，随包文档里点名就是用户机器上的死链。CLI 用法已内联进 `references/runtime.md`「CLI 子命令」，排障指引只指向随包文件；入口与触发条件写在 `SKILL.md`「MCP 确实接不通时的只读逃生舱」（并从自检分支直接指过去），加载技能即可见 —— `references/` 是按需加载，只写在那里 agent 未必翻得到。原「不要自己起进程绕过」一节写于该子命令存在之前，已同步划清边界：禁止的是手动起 server 进程冒充 MCP，例外是只读逃生舱。
 
 ### 0.8.0：分发文档瘦身，SKILL.md 标题随版本同步，CI 打包冒烟

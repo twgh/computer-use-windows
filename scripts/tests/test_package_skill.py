@@ -59,43 +59,61 @@ ps = load_packager()
 vs = load_validator()
 
 
+def load_syncer():
+    spec = importlib.util.spec_from_file_location(
+        "sync_skill_under_test", ROOT / "scripts" / "sync_skill.py"
+    )
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+ss = load_syncer()
+
+
+def make_skill_tree(root: Path) -> None:
+    """A fake checkout: the installed-skill files plus the scaffolding that
+    must never ship. Shared by the packaging and sync test classes."""
+    files = [
+        # The installed skill: runtime files only.
+        "SKILL.md",
+        "references/tools.md",
+        "references/runtime.md",
+        "references/mcp-config.json",
+        "project/package.json",
+        "project/dist/cli.js",  # the shipped, self-contained MCP entry
+        "project/runtime/windows_helper.py",
+        "project/runtime/requirements.txt",
+        # Repository scaffolding — must NOT ship.
+        ".github/workflows/test.yml",
+        ".codebuddy/memory.md",
+        ".vscode/settings.json",
+        "AGENTS.md",
+        "README.md",
+        "LICENSE",
+        ".gitignore",
+        "scripts/package_skill.py",
+        # Development-only files under project/ — must NOT ship.
+        "project/src/cli.ts",
+        "project/src/server.ts",
+        "project/tsconfig.json",
+        "project/package-lock.json",
+        "project/scripts/bundle.mjs",
+        "project/dist/server.js",
+        "project/dist/computer-use/pythonBridge.js",
+        "project/dist/cli.js.map",
+        "project/node_modules/dep/index.js",
+        "project/.runtime/venv/pyvenv.cfg",
+    ]
+    for rel in files:
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("x", encoding="utf-8")
+
+
 class TestPackageAllowlist(unittest.TestCase):
     def make_tree(self, root: Path) -> None:
-        files = [
-            # The installed skill: runtime files only.
-            "SKILL.md",
-            "references/tools.md",
-            "references/runtime.md",
-            "references/mcp-config.json",
-            "project/package.json",
-            "project/dist/cli.js",  # the shipped, self-contained MCP entry
-            "project/runtime/windows_helper.py",
-            "project/runtime/requirements.txt",
-            # Repository scaffolding — must NOT ship.
-            ".github/workflows/test.yml",
-            ".codebuddy/memory.md",
-            ".vscode/settings.json",
-            "AGENTS.md",
-            "README.md",
-            "LICENSE",
-            ".gitignore",
-            "scripts/package_skill.py",
-            # Development-only files under project/ — must NOT ship.
-            "project/src/cli.ts",
-            "project/src/server.ts",
-            "project/tsconfig.json",
-            "project/package-lock.json",
-            "project/scripts/bundle.mjs",
-            "project/dist/server.js",
-            "project/dist/computer-use/pythonBridge.js",
-            "project/dist/cli.js.map",
-            "project/node_modules/dep/index.js",
-            "project/.runtime/venv/pyvenv.cfg",
-        ]
-        for rel in files:
-            path = root / rel
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text("x", encoding="utf-8")
+        make_skill_tree(root)
 
     def collect(self, root: Path) -> set[str]:
         return {p.relative_to(root).as_posix() for p in ps.collect_files(root)}
@@ -273,6 +291,93 @@ class TestDistributedDocsSelfContained(unittest.TestCase):
             [],
             f"repository distributed docs mention repo-only files: {errors}",
         )
+
+
+class TestSyncSkill(unittest.TestCase):
+    """The install directory must mirror the zip shape exactly, except for
+    project/.runtime (machine-local venv). The sync script reuses the
+    packaging allowlist and bundle gate; these tests pin the guarantees."""
+
+    def seed_target(self, target: Path) -> None:
+        # An existing install: the identity anchor (SKILL.md), machine-local
+        # venv state, and two stale files a previous version left behind.
+
+        def seed(rel: str, text: str) -> None:
+            path = target / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+
+        seed("SKILL.md", "old")
+        seed("project/.runtime/venv/pyvenv.cfg", "venv")
+        seed("references/old.md", "stale")
+        seed("project/dist/cli.js.map", "stale")
+
+    def test_sync_mirrors_allowlist_and_preserves_venv(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "source"
+            source.mkdir()
+            make_skill_tree(source)
+            target = root / "target"
+            self.seed_target(target)
+            errors = ss.sync(source, target)
+            self.assertEqual(errors, [])
+            got = sorted(p.relative_to(target).as_posix() for p in target.rglob("*") if p.is_file())
+            expected = sorted(
+                [p.relative_to(source).as_posix() for p in ps.collect_files(source)]
+                + ["project/.runtime/venv/pyvenv.cfg"]
+            )
+            self.assertEqual(got, expected, "install tree must be zip shape + machine-local state")
+
+    def test_sync_refuses_stale_bundle(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "source"
+            (source / "project" / "dist").mkdir(parents=True)
+            (source / "SKILL.md").write_text(
+                "---\nversion: 0.7.0\n---\n", encoding="utf-8"
+            )
+            (source / "project" / "dist" / "cli.js").write_text('version: "0.6.0"', encoding="utf-8")
+            errors = ss.sync(source, root / "target")
+        self.assertTrue(any("different version" in e for e in errors))
+
+    def test_sync_refuses_overlapping_paths(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "source"
+            source.mkdir()
+            make_skill_tree(source)
+            self.assertTrue(any("same directory" in e for e in ss.sync(source, source)))
+            inside = source / "inside"
+            inside.mkdir()
+            self.assertTrue(any("inside the source tree" in e for e in ss.sync(source, inside)))
+
+    def test_sync_refuses_foreign_target(self):
+        # A non-empty directory without SKILL.md is not a computer-use install;
+        # deletion must never run there.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "source"
+            source.mkdir()
+            make_skill_tree(source)
+            target = root / "target"
+            target.mkdir()
+            (target / "precious.txt").write_text("keep me", encoding="utf-8")
+            errors = ss.sync(source, target)
+            self.assertTrue(any("does not look like" in e for e in errors))
+            self.assertTrue((target / "precious.txt").exists())
+
+    def test_repository_syncs_cleanly_into_an_empty_target(self):
+        # Plan-only (no mutation): the real repo must pass the bundle gate and
+        # plan exactly the zip allowlist.
+        with tempfile.TemporaryDirectory() as tmp:
+            errors, copies, stale = ss.plan_sync(ROOT, Path(tmp) / "target")
+        self.assertEqual(errors, [])
+        self.assertEqual(
+            {p[0].relative_to(ROOT).as_posix() for p in copies},
+            {p.relative_to(ROOT).as_posix() for p in ps.collect_files(ROOT)},
+        )
+        self.assertEqual(stale, [])
 
 
 if __name__ == "__main__":
