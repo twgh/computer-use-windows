@@ -112,7 +112,7 @@ python package_skill.py                # 生成 computer-use-windows.zip
 
 打包的是纯净的 skill 目录结构：顶层**只允许** `SKILL.md`、`references/`、`project/` 三项（白名单），`.github/`、CI 配置、`AGENTS.md`、`ARCHITECTURE.md`、`README.md`、`scripts/`、构建产物与本地运行时数据一律不进包。`scripts/tests/test_package_skill.py` 在发布前门禁里守着这条规则。
 
-本仓库与安装目录（默认 `~/.agents/skills/computer-use-windows`）分开开发时，用 `python scripts/sync_skill.py [目标目录] [--dry-run]` 一键同步：与打包共用同一份 `collect_files` 白名单和 `validate_bundle_entry` 门禁（旧 bundle 拒绝同步），覆盖式安装，白名单外的残留文件一并清掉（zip 升级只能覆盖自己带的文件，被删掉的文件靠同步语义清理），但安装目录的 `project/.runtime/`（自举 venv）刻意保留。目标目录已存在且没有 SKILL.md 时拒绝操作，防误删。
+本仓库与安装目录（默认 `%USERPROFILE%/.agents/skills/computer-use-windows`）分开开发时，用 `python scripts/sync_skill.py [目标目录] [--dry-run]` 一键同步：与打包共用同一份 `collect_files` 白名单和 `validate_bundle_entry` 门禁（旧 bundle 拒绝同步），覆盖式安装，白名单外的残留文件一并清掉（zip 升级只能覆盖自己带的文件，被删掉的文件靠同步语义清理），但安装目录的 `project/.runtime/`（自举 venv）刻意保留。目标目录已存在且没有 SKILL.md 时拒绝操作，防误删。
 
 ## 项目结构
 
@@ -171,7 +171,7 @@ flowchart LR
 | `COMPUTER_USE_COORDINATE_MODE` | `pixels` \| `normalized_0_100` | `pixels` | 坐标语义 |
 | `COMPUTER_USE_DEBUG` | `1` 开启 | 关闭 | 调试日志输出到 stderr |
 | `COMPUTER_USE_LOCK_IDLE_SECS` | 非负整数 | `300` | 会话锁空闲接管阈值（秒）；持有者闲置超过该时长后其他会话可接管，`0` 禁用接管 |
-| `COMPUTER_USE_GRANT_FILE` | 文件路径 | `~/.computer-use-windows/grants.json` | CLI 子命令授权状态的存放位置（测试用 `%TEMP%` 下的路径隔离真实状态） |
+| `COMPUTER_USE_GRANT_FILE` | 文件路径 | `%USERPROFILE%/.computer-use-windows/grants.json` | CLI 子命令授权状态的存放位置（测试用 `%TEMP%` 下的路径隔离真实状态） |
 | `COMPUTER_USE_GRANT_TTL_SECS` | 非负整数 | `1800` | CLI 授权文件的过期时长（秒），`0` 表示永不过期（仅供排障） |
 
 前两项在进程启动时读取一次，改动后需重启 server —— 在 MCP 页面关掉再打开该 server（或点「重新连接」），找不到入口就重启客户端，两者都会新建进程。完整变量表（含子开关）见 `references/runtime.md`。
@@ -185,7 +185,7 @@ Windows 不像 macOS 那样需要 Accessibility / Screen Recording 授权弹窗�
 - 会话 / 远程桌面边界
 - 应用自身的反自动化限制
 
-此外，桌面同一时刻只允许一个 computer-use 会话操作，锁文件位于 `~/.computer-use-windows/computer-use.lock`。锁的释放有三条路：持有进程退出后自动回收；agent 任务结束时主动调 `release_lock`；持有者进程还活着但持续闲置（心跳超过 `COMPUTER_USE_LOCK_IDLE_SECS`，默认 300 秒）时被其他会话接管 —— 两个 IDE 常驻、其中一个不再使用 desktop 的场景不会再永久占锁。生命周期细节见 `references/runtime.md`「会话锁」。
+此外，桌面同一时刻只允许一个 computer-use 会话操作，锁文件位于 `%USERPROFILE%/.computer-use-windows/computer-use.lock`。锁的释放有三条路：持有进程退出后自动回收；agent 任务结束时主动调 `release_lock`；持有者进程还活着但持续闲置（心跳超过 `COMPUTER_USE_LOCK_IDLE_SECS`，默认 300 秒）时被其他会话接管 —— 两个 IDE 常驻、其中一个不再使用 desktop 的场景不会再永久占锁。生命周期细节见 `references/runtime.md`「会话锁」。
 
 ### 会话模型
 
@@ -225,7 +225,7 @@ Windows 不像 macOS 那样需要 Accessibility / Screen Recording 授权弹窗�
 ### 0.9.0：新增 CLI 只读子命令，无 MCP 的客户端也能截图排障
 
 - **`call` 子命令（5 个只读工具）。** `node project/dist/cli.js call <tool>` 覆盖 `request_access` / `screenshot` / `list_granted_applications` / `cursor_position` / `open_application`，给「客户端没有 MCP、但有 shell」的环境留一条窄口子。点击、键盘、批处理等输入类工具在入口层直接拒绝，白名单硬编码不随 MCP 工具清单自动扩展 —— 这是刻意防误开，不是遗漏。
-- **跨进程授权状态 `grants.json`。** CLI 每次调用都是独立进程，`request_access` 成功后把合并后的白名单原子写入 `~/.computer-use-windows/grants.json`（临时文件 + rename），下一次 CLI 进程启动时读入做种子；默认 30 分钟过期，`COMPUTER_USE_GRANT_TTL_SECS=0` 关闭，`COMPUTER_USE_GRANT_FILE` 可重定向路径（测试用它把状态隔离进 `%TEMP%`）。MCP 会话白名单仍是会话级，不受影响。
+- **跨进程授权状态 `grants.json`。** CLI 每次调用都是独立进程，`request_access` 成功后把合并后的白名单原子写入 `%USERPROFILE%/.computer-use-windows/grants.json`（临时文件 + rename），下一次 CLI 进程启动时读入做种子；默认 30 分钟过期，`COMPUTER_USE_GRANT_TTL_SECS=0` 关闭，`COMPUTER_USE_GRANT_FILE` 可重定向路径（测试用它把状态隔离进 `%TEMP%`）。MCP 会话白名单仍是会话级，不受影响。
 - **stdout 为单行 JSON 信封。** `{"isError":…,"content":[…]}`，text 块原样保留、末块恒为 `[COORD FRAME]`；图像块被 CLI 丢弃并换成说明文本（runtime 的 `finalizeToolResult` 只剥闭包载荷，MCP 客户端看图走的 content image 块只有 MCP 路径需要），所以截图必须 `--save-to-disk` 才能拿到可打开的 JPG 路径。工具级错误保留信封 + 退出码 1；用法 / 参数错误走 stderr，stdout 空。
 - **坐标锚点刻意不持久化。** 无截图 blob 时 `cursor_position` 退化为逻辑点，是文档化的降级行为；只持久化尺寸会引入陈旧帧失败模式，收益为零。
 - **测试流水线第 9 阶段 `cli.test.mjs`。** 端到端覆盖入口层拒绝、信封与退出码、跨进程授权链路、TTL 过期、`screenshot --save-to-disk` 出真 JPEG 路径且 stdout 无 base64；桌面锁冲突时跳过不失败，授权状态经 `COMPUTER_USE_GRANT_FILE` 隔离到 `%TEMP%`。
