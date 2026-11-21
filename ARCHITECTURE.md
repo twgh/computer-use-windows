@@ -2,7 +2,7 @@
 
 本文件写给**改这个仓库的人**：代码分几层、调用怎么走、哪些不变式不能破。它不随技能分发 —— `package_skill.py` 的顶层白名单只收 `SKILL.md`、`references/`、`project/`。
 
-维护者内容刻意不写进 `references/`：那几份文件会随 zip 装到用户机器上，而安装目录里没有源码，任何指向 `project/src/...` 的定位对读者都是死链。反过来，随包文档也不得点名仓库侧文件（`README.md` / `ARCHITECTURE.md` / `AGENTS.md` / `LICENSE`，打包白名单一律排除）—— 0.9.0 开发中就把「见仓库 README」写进了两个 references 文件，`validate_skill.py` 的自包含断言由此而来。
+维护者内容刻意不写进 `references/`：那几份文件会随 zip 装到用户机器上，而安装目录里没有源码，任何指向 `project/src/...` 的定位对读者都是死链。反过来，随包文档也不得点名仓库侧文件（`README.md` / `ARCHITECTURE.md` / `AGENTS.md` / `LICENSE`，打包白名单一律排除）。
 
 ## 文档分工
 

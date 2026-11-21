@@ -58,25 +58,6 @@
 
 完整参数说明见 `references/tools.md`。
 
-## 无 MCP 时的 CLI 排障路径
-
-客户端没有 MCP、但有 shell 时，同一个 bundle 提供一个**只读**逃生舱，用于看一眼屏幕、启动应用、排查 server 问题。它不是 MCP 的等价替代，不承担日常操作，点击 / 键盘 / 批处理一律在入口层直接拒绝（白名单之外的任何工具名都不会进入 runtime）：
-
-```bash
-node <skill目录>/project/dist/cli.js call request_access --apps Notepad --reason "inspect screen"
-node <skill目录>/project/dist/cli.js call screenshot --save-to-disk
-node <skill目录>/project/dist/cli.js call list_granted_applications
-node <skill目录>/project/dist/cli.js call cursor_position
-node <skill目录>/project/dist/cli.js call open_application --app Notepad
-```
-
-要点：
-
-- stdout 是单行 JSON 信封 `{"isError":…,"content":[…]}`，text 块原样保留、末块恒为 `[COORD FRAME]`；图像块被丢弃（替换为一条说明文本），**截图必须带 `--save-to-disk`** 才能得到一份可打开的 JPG 绝对路径 —— 能否把图送回模型取决于客户端能否读本地图片。工具级错误信封原样输出且退出码为 1；用法 / 参数错误走 stderr，stdout 保持空。
-- `request_access` 的授权写入 `%USERPROFILE%\.computer-use-windows\grants.json`（与锁文件同目录），供下一次 CLI 进程读取，默认 30 分钟过期（`COMPUTER_USE_GRANT_TTL_SECS=0` 关闭过期）。MCP 会话的白名单是会话级的，不受这个文件影响。
-- 坐标锚点不跨进程持久化：`cursor_position` 没有截图锚点时返回逻辑点（不是截图像素），这是文档化的降级行为。
-- 每次调用都是独立进程，桌面锁在进程结束时主动归还；与 MCP server 并发时谁先谁后由锁决定，冲突时返回 `cu_lock_held` 文本，CLI 不排队。
-
 ## Windows 实机验证结果
 
 以下已在真实 Windows 机器上端到端验证通过：
