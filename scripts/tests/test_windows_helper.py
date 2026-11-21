@@ -326,5 +326,200 @@ class TestBackgroundMode(unittest.TestCase):
         self.assertIn("no visible window", str(ctx.exception))
 
 
+
+
+class TestMsgScale(unittest.TestCase):
+    """Regression: posted message coordinates went out in PHYSICAL pixels while
+    DPI-virtualized targets (xcgui demo on a 150% display) interpret them in
+    their own logical space — every click landed 1.5x off down-right. A
+    per-monitor target hides the bug (factor 1.0), which is why it survived."""
+
+    def _stub(self, ctx, dpi):
+        wh.user32.GetWindowDpiAwarenessContext = lambda hwnd: ctx
+        wh.user32.AreDpiAwarenessContextsEqual = lambda a, b: ctx in (-3, -4)
+        wh.user32.GetDpiForWindow = lambda hwnd: dpi
+
+    def setUp(self):
+        self._orig = (
+            wh.user32.GetWindowDpiAwarenessContext,
+            wh.user32.AreDpiAwarenessContextsEqual,
+            wh.user32.GetDpiForWindow,
+        )
+
+    def tearDown(self):
+        (
+            wh.user32.GetWindowDpiAwarenessContext,
+            wh.user32.AreDpiAwarenessContextsEqual,
+            wh.user32.GetDpiForWindow,
+        ) = self._orig
+
+    def test_pm_v2_window_uses_physical(self):
+        self._stub(-4, 144)
+        self.assertEqual(wh._msg_scale(0x123456), 1.0)
+
+    def test_pm_v1_window_uses_physical(self):
+        self._stub(-3, 144)
+        self.assertEqual(wh._msg_scale(0x123456), 1.0)
+
+    def test_unaware_window_rescales_by_96_over_window_dpi(self):
+        self._stub(-1, 144)
+        self.assertAlmostEqual(wh._msg_scale(0x123456), 96.0 / 144.0)
+
+    def test_system_aware_at_96_is_identity(self):
+        self._stub(-2, 96)
+        self.assertEqual(wh._msg_scale(0x123456), 1.0)
+
+
+class TestPointForChildDpi(unittest.TestCase):
+    """The lParam of a click into a DPI-virtualized child must be the point in
+    the child's LOGICAL client space, not physical. Demo numbers: physical
+    (253,101) -> logical (169,67) on a 150% display."""
+
+    def setUp(self):
+        self._orig = (
+            wh._client_point_to_screen,
+            wh._screen_point_to_client,
+            wh._msg_scale,
+        )
+
+    def tearDown(self):
+        (
+            wh._client_point_to_screen,
+            wh._screen_point_to_client,
+            wh._msg_scale,
+        ) = self._orig
+
+    def test_unaware_child_gets_logical_lparam(self):
+        wh._client_point_to_screen = lambda hwnd, cx, cy: (cx + 381, cy + 120)
+        wh._screen_point_to_client = lambda hwnd, sx, sy: (sx - 381, sy - 120)
+        wh._msg_scale = lambda hwnd: 96.0 / 144.0
+        lp = wh._point_for_child(0x1, 0x1, 253, 101)
+        self.assertEqual((lp & 0xFFFF, (lp >> 16) & 0xFFFF), (169, 67))
+
+    def test_pm_window_keeps_physical_lparam(self):
+        wh._client_point_to_screen = lambda hwnd, cx, cy: (cx + 381, cy + 120)
+        wh._screen_point_to_client = lambda hwnd, sx, sy: (sx - 381, sy - 120)
+        wh._msg_scale = lambda hwnd: 1.0
+        lp = wh._point_for_child(0x1, 0x1, 253, 101)
+        self.assertEqual((lp & 0xFFFF, (lp >> 16) & 0xFFFF), (253, 101))
+
+
+class TestWindowScrollLparam(unittest.TestCase):
+    """Regression: WM_MOUSEWHEEL lParam is SCREEN coordinates (GetMessagePos
+    space); the helper used to post the CLIENT coordinate of the control."""
+
+    def setUp(self):
+        self.posted = []
+        self._orig = (
+            wh.resolve_target_window,
+            wh._ensure_input_can_reach_window,
+            wh._deepest_client_window,
+            wh._client_point_to_screen,
+            wh._msg_scale,
+            wh._post_message,
+        )
+
+    def tearDown(self):
+        (
+            wh.resolve_target_window,
+            wh._ensure_input_can_reach_window,
+            wh._deepest_client_window,
+            wh._client_point_to_screen,
+            wh._msg_scale,
+            wh._post_message,
+        ) = self._orig
+
+    def test_wheel_lparam_is_screen_coords(self):
+        wh.resolve_target_window = lambda bundle_id: {"hwnd": 0x1}
+        wh._ensure_input_can_reach_window = lambda hwnd: None
+        wh._deepest_client_window = lambda root, x, y: 0x1
+        wh._client_point_to_screen = lambda hwnd, cx, cy: (cx + 381, cy + 120)
+        wh._msg_scale = lambda hwnd: 1.0
+        wh._post_message = lambda hwnd, msg, wparam, lparam: self.posted.append((msg, wparam, lparam))
+        wh.window_scroll("app", 100, 200, 0, -3)  # dy=-3 -> wheel down
+        self.assertTrue(self.posted)
+        msg, wparam, lparam = self.posted[0]
+        self.assertEqual(msg, wh.win32con.WM_MOUSEWHEEL)
+        self.assertEqual(lparam & 0xFFFF, 481)        # screen x = 100 + 381
+        self.assertEqual((lparam >> 16) & 0xFFFF, 320)  # screen y = 200 + 120
+        self.assertEqual(((wparam >> 16) & 0xFFFF), (3 * wh.WHEEL_DELTA))
+
+
+class TestWindowTypeEncoding(unittest.TestCase):
+    """Regression: UTF-16 code units posted to an ANSI (RegisterClassA) window
+    arrive as garbage DBCS — the xcgui demo turned a CJK string into '-噢K错'.
+    ANSI windows must get MBCS bytes, Unicode windows keep UTF-16 units."""
+
+    def setUp(self):
+        self.posted = []
+        self._orig = (
+            wh.resolve_target_window,
+            wh._ensure_input_can_reach_window,
+            wh._keyboard_target_window,
+            wh._post_message,
+            wh.user32.IsWindowUnicode,
+        )
+
+    def tearDown(self):
+        (
+            wh.resolve_target_window,
+            wh._ensure_input_can_reach_window,
+            wh._keyboard_target_window,
+            wh._post_message,
+            wh.user32.IsWindowUnicode,
+        ) = self._orig
+
+    def _stub(self, unicode_window):
+        wh.resolve_target_window = lambda bundle_id: {"hwnd": 0x1}
+        wh._ensure_input_can_reach_window = lambda hwnd: None
+        wh._keyboard_target_window = lambda root: 0x1
+        wh._post_message = lambda hwnd, msg, wparam, lparam: self.posted.append((msg, wparam, lparam))
+        wh.user32.IsWindowUnicode = lambda hwnd: 1 if unicode_window else 0
+
+    def _chars(self):
+        return [w for (m, w, l) in self.posted if m == wh.win32con.WM_CHAR]
+
+    def test_ansi_window_receives_mbcs_bytes(self):
+        self._stub(False)
+        wh.window_type("app", "中")
+        self.assertEqual(self._chars(), list("中".encode("mbcs")))
+
+    def test_unicode_window_receives_utf16_units(self):
+        self._stub(True)
+        wh.window_type("app", "中")
+        self.assertEqual(self._chars(), [0x4E2D])
+
+    def test_ascii_is_identical_on_both_window_kinds(self):
+        self._stub(False)
+        wh.window_type("app", "ab")
+        ansi = self._chars()
+        self.posted.clear()
+        self._stub(True)
+        wh.window_type("app", "ab")
+        self.assertEqual(ansi, self._chars())
+        self.assertEqual(ansi, [0x61, 0x62])
+
+    def test_encoding_override_forces_mbcs_on_unicode_window(self):
+        # A wrapper that registers a Unicode class around an ANSI core (xcgui)
+        # reports IsWindowUnicode() == True but only consumes MBCS bytes — the
+        # "auto" probe lies there, so the override must win over the probe.
+        self._stub(True)
+        wh.window_type("app", "中", "mbcs")
+        self.assertEqual(self._chars(), list("中".encode("mbcs")))
+
+    def test_encoding_override_forces_utf16_on_ansi_window(self):
+        self._stub(False)
+        wh.window_type("app", "中", "utf16")
+        self.assertEqual(self._chars(), [0x4E2D])
+
+    def test_cjk_ascii_mix_on_ansi_window(self):
+        # The demo editor case that exposed the bug: a CJK+ASCII mix must post
+        # the MBCS byte stream for the CJK part plus plain ASCII for "OK".
+        self._stub(False)
+        wh.window_type("app", "中文OK")
+        expected = list("中文".encode("mbcs")) + [0x4F, 0x4B]
+        self.assertEqual(self._chars(), expected)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

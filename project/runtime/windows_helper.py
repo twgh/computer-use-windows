@@ -1598,6 +1598,19 @@ user32.GetClientRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
 user32.GetClientRect.restype = ctypes.c_bool
 user32.PrintWindow.argtypes = [wintypes.HWND, wintypes.HDC, ctypes.c_uint]
 user32.PrintWindow.restype = ctypes.c_bool
+user32.GetWindowDpiAwarenessContext.argtypes = [wintypes.HWND]
+user32.GetWindowDpiAwarenessContext.restype = ctypes.c_void_p
+user32.AreDpiAwarenessContextsEqual.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+user32.AreDpiAwarenessContextsEqual.restype = wintypes.BOOL
+user32.GetDpiForWindow.argtypes = [wintypes.HWND]
+user32.GetDpiForWindow.restype = ctypes.c_uint
+user32.IsWindowUnicode.argtypes = [wintypes.HWND]
+user32.IsWindowUnicode.restype = wintypes.BOOL
+
+# DPI_AWARENESS_CONTEXT_* handle values (winuser.h); equality must go through
+# AreDpiAwarenessContextsEqual, never pointer comparison.
+_DPI_CTX_PER_MONITOR_AWARE = ctypes.c_void_p(-3)
+_DPI_CTX_PER_MONITOR_AWARE_V2 = ctypes.c_void_p(-4)
 
 
 def _post_message(hwnd: int, msg: int, wparam: int, lparam: int) -> None:
@@ -1717,10 +1730,45 @@ def _deepest_client_window(root: int, client_x: int, client_y: int) -> int:
     return hwnd
 
 
+def _msg_scale(hwnd: int) -> float:
+    """Physical client px → window-procedure message px factor.
+
+    The runtime pins itself to per-monitor v2, so GetClientRect,
+    ClientToScreen and the PrintWindow bitmap all speak PHYSICAL pixels. A
+    DPI-virtualized target (unaware / system-aware window — most self-drawn
+    DirectUI apps) interprets posted message coordinates in its OWN logical
+    space instead: physical × 96 / GetDpiForWindow(hwnd). Posting physical
+    numbers straight through lands every coordinate scaled by windowDpi/96
+    off-target (150% display → every click 1.5× too far down-right).
+    Per-monitor aware targets (v1/v2) consume physical coordinates as-is.
+    """
+    try:
+        ctx = user32.GetWindowDpiAwarenessContext(hwnd)
+        if not ctx:
+            return 1.0
+        if user32.AreDpiAwarenessContextsEqual(ctx, _DPI_CTX_PER_MONITOR_AWARE_V2) or \
+                user32.AreDpiAwarenessContextsEqual(ctx, _DPI_CTX_PER_MONITOR_AWARE):
+            return 1.0
+        dpi = user32.GetDpiForWindow(hwnd)
+        if not dpi:
+            return 1.0
+        return 96.0 / dpi
+    except Exception:
+        return 1.0
+
+
 def _point_for_child(root: int, child: int, client_x: int, client_y: int) -> int:
-    """MAKELPARAM of the point in the CHILD's client space."""
+    """MAKELPARAM of the point in the CHILD's message space.
+
+    Screen mapping works in physical pixels (the runtime is per-monitor v2);
+    the final step rescales into the child's own message space, which for a
+    DPI-virtualized window is its logical client space — see _msg_scale."""
     sx, sy = _client_point_to_screen(root, client_x, client_y)
     lx, ly = _screen_point_to_client(child, sx, sy)
+    factor = _msg_scale(child)
+    if factor != 1.0:
+        lx = round(lx * factor)
+        ly = round(ly * factor)
     return ((ly & 0xFFFF) << 16) | (lx & 0xFFFF)
 
 
@@ -1806,10 +1854,21 @@ def window_click(
             _post_key(child, vk, True)
 
 
-def window_type(bundle_id: str, text: str) -> None:
+def window_type(bundle_id: str, text: str, encoding: str = "auto") -> None:
     root = resolve_target_window(bundle_id)["hwnd"]
     _ensure_input_can_reach_window(root)
     child = _keyboard_target_window(root)
+    # Some wrappers register a Unicode window class around an ANSI core
+    # (xcgui's Edit treats WM_CHAR's wParam as MBCS bytes despite
+    # IsWindowUnicode() == True), so the window-class probe lies there.
+    # `encoding` lets the server override the probe: "mbcs" posts the ANSI
+    # codepage byte stream, "utf16" forces UTF-16 units, "auto" probes.
+    if encoding == "mbcs":
+        unicode_target = False
+    elif encoding == "utf16":
+        unicode_target = True
+    else:
+        unicode_target = bool(user32.IsWindowUnicode(child))
     for ch in str(text or ""):
         if ch == "\n":
             # Enter as a real key: WM_CHAR alone carries no key state, and
@@ -1825,9 +1884,9 @@ def window_type(bundle_id: str, text: str) -> None:
             _post_key(child, vk, True)
         elif ch == "\r":
             continue
-        else:
-            # WM_CHAR takes UTF-16 code units — Chinese text posts natively,
-            # no IME, no keyboard layout involved.
+        elif unicode_target:
+            # WM_CHAR takes UTF-16 code units on a Unicode window class —
+            # Chinese text posts natively, no IME, no keyboard layout involved.
             code = ord(ch)
             if code > 0xFFFF:
                 code_high = 0xD800 + ((code - 0x10000) >> 10)
@@ -1837,6 +1896,15 @@ def window_type(bundle_id: str, text: str) -> None:
                 units = (code,)
             for unit in units:
                 _post_message(child, win32con.WM_CHAR, unit, 0)
+        else:
+            # ANSI window class (RegisterClassA — most self-drawn DirectUI
+            # apps): WM_CHAR carries ONE MBCS byte per message. Posting UTF-16
+            # code units there gets them reinterpreted as DBCS bytes, so
+            # "中文测试" arrives as garbage like "-噢K错". Re-encode into the
+            # ANSI codepage (GBK on zh-CN systems) and post byte by byte.
+            payload = ch.encode("mbcs", errors="replace")
+            for byte in payload:
+                _post_message(child, win32con.WM_CHAR, byte, 0)
         time.sleep(0.008)
 
 
@@ -1876,7 +1944,12 @@ def window_scroll(bundle_id: str, x: int, y: int, delta_x: int, delta_y: int) ->
     root = resolve_target_window(bundle_id)["hwnd"]
     _ensure_input_can_reach_window(root)
     child = _deepest_client_window(root, x, y)
-    lparam = _point_for_child(root, child, x, y)
+    # WM_MOUSEWHEEL's lParam is SCREEN coordinates (GetMessagePos space), not
+    # client coordinates — mapped into the target's message space, which for a
+    # DPI-virtualized window is its logical screen space (see _msg_scale).
+    sx, sy = _client_point_to_screen(root, x, y)
+    factor = _msg_scale(child)
+    lparam = ((round(sy * factor) & 0xFFFF) << 16) | (round(sx * factor) & 0xFFFF)
     # Same sign/delta semantics as the foreground `scroll`: the executor's dy is
     # screen-space (positive = up), wheel messages want positive = up, and both
     # axes must be scaled by WHEEL_DELTA — the whole reason pyautogui.scroll was
@@ -2291,7 +2364,11 @@ def main() -> int:
             json_output({"ok": True, "result": True})
             return 0
         if command == "window_type":
-            window_type(str(payload["bundleId"]), str(payload.get("text") or ""))
+            window_type(
+                str(payload["bundleId"]),
+                str(payload.get("text") or ""),
+                str(payload.get("encoding") or "auto"),
+            )
             json_output({"ok": True, "result": True})
             return 0
         if command == "window_key":

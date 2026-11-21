@@ -294,8 +294,14 @@ export function createCliExecutor(opts: {
       // No clipboard fast path here: ctrl+v is posted to the target window and
       // types whatever is in the SHARED clipboard, but the user is actively
       // using it — stashing/overwriting their clipboard for a multiline paste is
-      // background mode's cardinal sin. WM_CHAR posts Unicode natively.
-      await callPythonHelper('window_type', { bundleId, text })
+      // background mode's cardinal sin. WM_CHAR encoding: "auto" probes the
+      // window class (IsWindowUnicode); "mbcs" overrides for wrappers that
+      // register a Unicode class around an ANSI core (xcgui) — there UTF-16
+      // code units arrive reinterpreted as DBCS bytes and CJK turns to garbage.
+      const encodingEnv = process.env.COMPUTER_USE_TEXT_ENCODING
+      const encoding =
+        encodingEnv === 'mbcs' || encodingEnv === 'utf16' ? encodingEnv : 'auto'
+      await callPythonHelper('window_type', { bundleId, text, encoding })
     },
 
     async windowKey(bundleId: string, keySequence: string, repeat?: number): Promise<void> {

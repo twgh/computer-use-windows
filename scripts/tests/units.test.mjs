@@ -236,11 +236,14 @@ test("scaleCoord uses capture-time image dims and ignores scaleFactor entirely",
     {},
   );
   assert.deepEqual(a, b);
-  // Origin comes from the capture-time screenshot snapshot, NOT the fresh
-  // display geometry — that is the point of snapshotted geometry.
+  // The ratio comes from the capture-time screenshot snapshot; the ORIGIN
+  // comes from the coordinate frame (display) — the same frame normalized
+  // mode already used. In real foreground calls displayForCoordFrame hands
+  // scaleCoord the same display the screenshot came from, so frame origin ==
+  // shot origin and the click stays coherent with the captured display.
   assert.deepEqual(a, {
-    x: Math.round((600 * shot.displayWidth) / shot.width) + shot.originX,
-    y: Math.round((400 * shot.displayHeight) / shot.height) + shot.originY,
+    x: Math.round((600 * shot.displayWidth) / shot.width) + display.originX,
+    y: Math.round((400 * shot.displayHeight) / shot.height) + display.originY,
   });
   assert.throws(
     () => _test.scaleCoord(600, 400, "pixels", display, undefined, {}),
@@ -268,16 +271,61 @@ test("zoom region on a non-primary display includes the capture-time origin", ()
 
 // The click path is the reference implementation for the same transform. Pin
 // its non-primary behaviour too, so a future "simplification" cannot bring
-// back drift on secondary monitors.
-test("pixels clicks on a non-primary display use the capture-time origin", () => {
+// back drift on secondary monitors. Self-consistent scenario: the frame is
+// the same non-primary display the screenshot came from (what
+// displayForCoordFrame actually hands over in foreground mode).
+test("pixels clicks on a non-primary display use the frame origin", () => {
   const offscreen = { ...shot, originX: 1920, originY: -1080 };
+  const offscreenDisplay = { ...display, originX: 1920, originY: -1080 };
   assert.deepEqual(
-    _test.scaleCoord(600, 400, "pixels", display, offscreen, {}),
+    _test.scaleCoord(600, 400, "pixels", offscreenDisplay, offscreen, {}),
     {
-      x: Math.round((600 * shot.displayWidth) / shot.width) + 1920,
-      y: Math.round((400 * shot.displayHeight) / shot.height) - 1080,
+      x: Math.round((600 * offscreen.displayWidth) / offscreen.width) + 1920,
+      y: Math.round((400 * offscreen.displayHeight) / offscreen.height) - 1080,
     },
   );
+});
+
+// Real bug, xcgui demo on a 150% display: background frame origin used to be
+// the client origin, so pixels output was a SCREEN coordinate that the helper
+// consumed as a CLIENT coordinate — double origin, click off-window. The
+// background frame must be client-relative: origin (0,0).
+test("background frame origin stays (0,0) — scaleCoord output is a CLIENT coordinate", () => {
+  const demoShot = {
+    base64: "",
+    width: 1289,
+    height: 924,
+    displayWidth: 1800, // client size in physical px (150% display)
+    displayHeight: 1290,
+    originX: 381, // client origin on screen
+    originY: 120,
+  };
+  const frame = _test.windowFrameFromShot(demoShot);
+  assert.deepEqual(frame, {
+    width: 1800,
+    height: 1290,
+    scaleFactor: 1,
+    originX: 0,
+    originY: 0,
+  });
+
+  // End-to-end with the demo's real numbers: image-px (181,72) is the second
+  // tab; it must map to client-px (253,101) — with the old frame this came
+  // out as (634,221), i.e. the tab click landed in empty card space.
+  const { x, y } = _test.scaleCoord(181, 72, "pixels", frame, demoShot, {});
+  assert.deepEqual({ x, y }, { x: 253, y: 101 });
+});
+
+test("zoomRegionToClient subtracts the client origin; foreground variant keeps it", () => {
+  const region = [720, 250, 1240, 560];
+  const physical = _test.zoomRegionToPhysical(region, demoShot);
+  const client = _test.zoomRegionToClient(region, demoShot);
+  assert.equal(client.x, physical.x - demoShot.originX);
+  assert.equal(client.y, physical.y - demoShot.originY);
+  assert.equal(client.w, physical.w);
+  assert.equal(client.h, physical.h);
+  // Foreground behaviour is unchanged: screen-space output, origin folded in.
+  assert.equal(physical.x, (720 * demoShot.displayWidth) / demoShot.width + demoShot.originX);
 });
 
 test("image budget produces the frame dimensions the gate validates against", () => {
@@ -372,4 +420,54 @@ test("background mode switches the coordinate story and the gate text", () => {
   const fg = Object.fromEntries(fgTools.map((tool) => [tool.name, tool]));
   assert.match(fg.left_click.description, /frontmost application/);
   assert.match(fg.screenshot.description, /primary display/);
+});
+
+// ---------------------------------------------------------------------------
+// Background-mode coordinate frame regressions.
+//
+// Real bug, found against an xcgui demo (DPI-virtualized window, 150% display,
+// window NOT at (0,0)): windowFrameFromShot kept the shot's clientOrigin, so
+// background scaleCoord produced SCREEN coordinates that the helper consumed
+// as CLIENT coordinates — and offset a second time. Every posted click landed
+// outside the window; zoom regions cropped the wrong area too. A window at
+// (0,0) hides the whole class of bug because origin (0,0) is additive-neutral.
+// ---------------------------------------------------------------------------
+
+const demoShot = {
+  base64: "",
+  width: 1289,
+  height: 924,
+  displayWidth: 1800, // client size in physical px (150% display)
+  displayHeight: 1290,
+  originX: 381, // client origin on screen
+  originY: 120,
+};
+
+test("background frame origin stays (0,0) — scaleCoord output is a CLIENT coordinate", () => {
+  const frame = _test.windowFrameFromShot(demoShot);
+  assert.deepEqual(frame, {
+    width: 1800,
+    height: 1290,
+    scaleFactor: 1,
+    originX: 0,
+    originY: 0,
+  });
+
+  // End-to-end with the demo's real numbers: image-px (181,72) is the second
+  // tab; it must map to client-px (253,101) — with the old frame this came
+  // out as (634,221), i.e. the tab click landed in empty card space.
+  const { x, y } = _test.scaleCoord(181, 72, "pixels", frame, demoShot, {});
+  assert.deepEqual({ x, y }, { x: 253, y: 101 });
+});
+
+test("zoomRegionToClient subtracts the client origin; foreground variant keeps it", () => {
+  const region = [720, 250, 1240, 560];
+  const physical = _test.zoomRegionToPhysical(region, demoShot);
+  const client = _test.zoomRegionToClient(region, demoShot);
+  assert.equal(client.x, physical.x - demoShot.originX);
+  assert.equal(client.y, physical.y - demoShot.originY);
+  assert.equal(client.w, physical.w);
+  assert.equal(client.h, physical.h);
+  // Foreground behaviour is unchanged: screen-space output, origin folded in.
+  assert.equal(physical.x, (720 * demoShot.displayWidth) / demoShot.width + demoShot.originX);
 });

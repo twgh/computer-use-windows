@@ -246,17 +246,25 @@ function scaleCoord(
   if (lastScreenshot) {
     // The transform. Two independent convergent impls (coordinate scaling
     // and the computer tool) agree on this.
-    // Uses the display geometry stashed AT CAPTURE TIME, not fresh.
-    // Origin from the same snapshot keeps clicks coherent with the captured display.
+    // The RATIO uses the display geometry stashed AT CAPTURE TIME
+    // (lastScreenshot.displayWidth), not fresh — so it matches what the model
+    // actually saw even if the user changed display settings since.
+    // The ORIGIN comes from the coordinate frame (display), which defines the
+    // output space: foreground frame = the display (screen coordinates for
+    // SetCursorPos), background frame = the bound window's client area
+    // (windowFrameFromShot, origin (0,0) — the helper consumes client
+    // coordinates). Deriving the origin from the frame keeps one source of
+    // truth; hardcoding lastScreenshot.originX here double-offset background
+    // clicks by the client origin (real bug on an xcgui demo).
     const result = {
       x:
         Math.round(
           rawX * (lastScreenshot.displayWidth / lastScreenshot.width),
-        ) + lastScreenshot.originX,
+        ) + display.originX,
       y:
         Math.round(
           rawY * (lastScreenshot.displayHeight / lastScreenshot.height),
-        ) + lastScreenshot.originY,
+        ) + display.originY,
     };
     // stderr-only, DEBUG=1: the one place to compare the model's image-px
     // coords with the physical coords actually sent to SetCursorPos. This is
@@ -264,10 +272,10 @@ function scaleCoord(
     // different dimensions — the latter must NOT be "fixed" here by adding a
     // second conversion. The optional call keeps unit-test stubs ({}) safe.
     logger.debug?.(
-      `[computer-use] scaleCoord (${rawX},${rawY}) image-px -> (${result.x},${result.y}) physical; ` +
+      `[computer-use] scaleCoord (${rawX},${rawY}) image-px -> (${result.x},${result.y}); ` +
         `shot ${lastScreenshot.width}x${lastScreenshot.height} / ` +
         `display ${lastScreenshot.displayWidth}x${lastScreenshot.displayHeight} / ` +
-        `origin (${lastScreenshot.originX},${lastScreenshot.originY}) / ` +
+        `frame origin (${display.originX},${display.originY}) / ` +
         `displayId ${lastScreenshot.displayId ?? "?"}`,
     );
     return result;
@@ -288,17 +296,45 @@ function scaleCoord(
 /**
  * The bound window's client area as snapshotted at capture time. In
  * background mode BOTH coordinate modes live in this frame: the window
- * screenshot reported origin = client origin and displayWidth/Height = client
- * size, so scaleCoord's math turns image px (or percentages) into client
- * coordinates with zero background-specific code.
+ * screenshot reported displayWidth/Height = client size, so scaleCoord's math
+ * turns image px (or percentages) into CLIENT coordinates with zero
+ * background-specific code.
+ *
+ * The origin MUST stay (0,0): this frame's unit is the client area itself —
+ * every consumer downstream treats the numbers as client coordinates (the
+ * helper's ClientToScreen hit-testing, window_screenshot's region crop).
+ * Keeping the shot's clientOrigin here turned scaleCoord's output into SCREEN
+ * coordinates that the helper offset a second time, so every posted click
+ * landed outside the window unless the window happened to sit at (0,0).
+ * Real-cursor logic (cursor_position) reads shot.originX directly and is not
+ * routed through this frame.
  */
 function windowFrameFromShot(shot: ScreenshotResult): DisplayGeometry {
   return {
     width: shot.displayWidth,
     height: shot.displayHeight,
     scaleFactor: 1,
-    originX: shot.originX,
-    originY: shot.originY,
+    originX: 0,
+    originY: 0,
+  };
+}
+
+/**
+ * Background zoom: the model's region is image-px of the WINDOW screenshot,
+ * and window_screenshot crops the PrintWindow bitmap in CLIENT pixels — so
+ * unlike the foreground path there is no display origin to add. Folding the
+ * capture-time downsample ratio alone yields the client-space crop.
+ */
+function zoomRegionToClient(
+  region: [number, number, number, number],
+  shot: ScreenshotResult,
+): { x: number; y: number; w: number; h: number } {
+  const physical = zoomRegionToPhysical(region, shot);
+  return {
+    x: physical.x - shot.originX,
+    y: physical.y - shot.originY,
+    w: physical.w,
+    h: physical.h,
   };
 }
 
@@ -2643,13 +2679,14 @@ async function handleZoom(
         "state_conflict",
       );
     }
+    const regionClient = zoomRegionToClient([x0, y0, x1, y1], last);
     const zoomed = await adapter.executor.windowScreenshot({
       bundleId: target.bundleId,
       region: {
-        x: regionPhysical.x,
-        y: regionPhysical.y,
-        w: regionPhysical.w,
-        h: regionPhysical.h,
+        x: regionClient.x,
+        y: regionClient.y,
+        w: regionClient.w,
+        h: regionClient.h,
       },
     });
     const saveNote = await saveToDiskNote(overrides, args, zoomed.base64, "zoom");
@@ -4376,6 +4413,8 @@ export async function handleToolCall(
 export const _test = {
   scaleCoord,
   zoomRegionToPhysical,
+  zoomRegionToClient,
+  windowFrameFromShot,
   coordToPercentageForPixelCompare,
   segmentGraphemes,
   decodedByteLength,
