@@ -50,10 +50,41 @@ async function createVenv(): Promise<void> {
   if (process.platform === 'win32') {
     const pyLauncher = await execFileNoThrow('py', ['-3', '-m', 'venv', venvRoot], { useCwd: false })
     if (pyLauncher.code === 0) return
-    await runOrThrow('python', ['-m', 'venv', venvRoot], 'python venv creation')
-    return
+    const python = await execFileNoThrow('python', ['-m', 'venv', venvRoot], { useCwd: false, env: pythonEnv() })
+    if (python.code === 0) return
+    throw new Error(venvCreationFailure(pyLauncher, python))
   }
   await runOrThrow('python3', ['-m', 'venv', venvRoot], 'python venv creation')
+}
+
+/**
+ * Both Windows discovery attempts failed. The real-world shapes behind a bare
+ * "code 9009": the Microsoft Store `python.exe` alias stub (exits 9009 with
+ * EMPTY output — a plain PATH search finds it and there is nothing to show),
+ * and shim-only installs like pyenv-win, where `python` is a bash script plus
+ * a `python.bat`, neither of which a direct spawn can execute. Name the causes
+ * and the remediation instead of surfacing an opaque exit code — that exact
+ * dead end cost a clean-install acceptance run on a pyenv machine, where the
+ * message gave away nothing.
+ */
+export function venvCreationFailure(
+  pyLauncher: { code: number; stderr: string },
+  python: { code: number; stderr: string },
+): string {
+  const part = (name: string, attempt: { code: number; stderr: string }): string => {
+    const firstLine = attempt.stderr.trim().split(/\r?\n/)[0] ?? ''
+    return `${name}: exit ${attempt.code}` + (firstLine ? ` (${firstLine})` : ' (no output)')
+  }
+  return (
+    'python venv creation failed — neither Python discovery attempt could run:\n' +
+    `  ${part('py -3', pyLauncher)}\n` +
+    `  ${part('python', python)}\n` +
+    'Usual causes: `python` is the Microsoft Store alias stub (exits 9009 with no output), ' +
+    'or a pyenv-win shim (a .bat / bash script that a direct spawn cannot execute) with no real python.exe on PATH. ' +
+    'Fix: install Python 3 from python.org with "Add python.exe to PATH", or the py launcher; ' +
+    `or create the venv once by hand (python -m venv "${venvRoot}") and retry. ` +
+    'See references/troubleshooting.md, "venv creation 失败".'
+  )
 }
 
 async function pathExists(target: string): Promise<boolean> {

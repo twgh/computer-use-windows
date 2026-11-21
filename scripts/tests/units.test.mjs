@@ -24,6 +24,7 @@ import {
   getCoordinateGridEnabled,
 } from "../../project/dist/computer-use/gates.js";
 import { finalizeToolResult } from "../../project/dist/runtime.js";
+import { venvCreationFailure } from "../../project/dist/computer-use/pythonBridge.js";
 
 const grant = (displayName, bundleId, tier = "full") => ({
   displayName,
@@ -330,4 +331,17 @@ test("runtime.invoke appends the same note the MCP transport appends", () => {
     assert.equal(reply.content.at(-1).type, "text");
     assert.equal(reply.content.at(-1).text, coordinateReminder(mode));
   }
+});
+
+test("venv bootstrap failure names the causes instead of an opaque exit code", () => {
+  // Real-world 0.9.0 acceptance run: on a pyenv-win machine `python` resolves
+  // (PATH search) to the Microsoft Store alias stub, which exits 9009 with
+  // empty output, and the old message "code 9009: unknown error" gave nothing.
+  const message = venvCreationFailure({ code: 1, stderr: "" }, { code: 9009, stderr: "" });
+  assert.match(message, /py -3: exit 1/);
+  assert.match(message, /python: exit 9009 \(no output\)/);
+  assert.match(message, /Microsoft Store alias stub/);
+  assert.match(message, /pyenv-win shim/);
+  assert.match(message, /python\.org|py launcher/);
+  assert.match(message, /-m venv ".+venv"/, "manual bootstrap needs the actual venv path");
 });

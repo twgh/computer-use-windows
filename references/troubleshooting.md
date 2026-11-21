@@ -61,6 +61,10 @@ server 已启动却返回空工具列表时：
 
 - 系统里没有可用的 Python：确认 `py -3 --version` 或 `python --version` 能跑通。
 - Windows 上会先试 `py -3 -m venv`，失败回退 `python -m venv`。两者都不可用时安装 Python 3 并确保在 PATH 中。
+- **注意「`python --version` 能跑通」不等于 server 能用**：runtime 用 `execFile` 直接 spawn，只会解析到 PATH 上的 `python.exe`。两种常见陷阱：
+  - **pyenv-win**：shim 目录里只有 `python`（bash 脚本）和 `python.bat`，没有 `.exe`，直接 spawn 解析不到；PATH 上真正的 `python.exe` 往往只剩微软商店的占位 stub（静默退出码 9009）。处置：装 python.org 的 Python 并勾选 "Add python.exe to PATH"，或装 py 启动器；或把 `~/.pyenv/pyenv-win/versions/<版本>/` 加进 MCP 配置 `env` 的 `PATH`；或手动建一次 venv（`python -m venv <skill目录>/project/.runtime/venv`，用能跑的 python 执行）后重试。
+  - **微软商店占位 stub**：`%LOCALAPPDATA%\Microsoft\WindowsApps\python.exe` 存在但从未安装过 Store Python，任何方式调用都静默返回 9009。处置同上——装真实 Python 或从 PATH 里关掉应用执行别名（设置 → 应用 → 高级应用设置 → 应用执行别名）。
+  - 两种情况下自举都会以一段明确列出「两次尝试的退出码 / 两种成因 / 处置方式」的错误收场，而不是裸的 `code 9009: unknown error`。
 
 ### 依赖安装失败
 

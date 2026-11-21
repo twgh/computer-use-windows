@@ -79,7 +79,7 @@ node <skill目录>/project/dist/cli.js call open_application --app Notepad
 
 **安装目录里不能也不必构建，但仍需一次性接通 MCP**：分发包自带 `project/dist/cli.js`，它是把 MCP SDK 全部内联的单文件 bundle，运行时只依赖 Node.js 内置模块，没有 `node_modules` 也能启动；但客户端不会自动发现它，首次使用必须按「前置检查：MCP 是否接通」注册一次。技能自动升级时这个文件会在包里被替换，所以 MCP 配置写死的路径会自动跑上新版本代码；升级后仍要重建 server 进程才会加载新入口（在 MCP 页面关掉再打开该 server，或重启客户端）。分发包是运行时副本，`project/` 下只有 `package.json`、`dist/cli.js` 和 `runtime/` 两个 Python 文件，不含 TypeScript 源码。
 
-前置条件：Node.js >= 20；系统内可用 `py -3` 或 `python`（用于创建 venv）；首次真正调用工具、自举 Python 环境时需要联网。
+前置条件：Node.js >= 20；系统内可用 `py -3` 或 `python`（用于创建 venv；`python` 必须是可直接执行的 python.exe —— pyenv-win 的 shim 脚本与微软商店的占位 stub 都算不可用，见 `references/troubleshooting.md`「venv creation 失败」）；首次真正调用工具、自举 Python 环境时需要联网。
 
 Python 侧无需手动准备，首次调用工具时自动自举。
 
