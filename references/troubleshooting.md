@@ -158,7 +158,7 @@ server 已启动却返回空工具列表时：
 
 ### 点击 / 输入后目标应用毫无反应
 
-- **先确认应用类型**。以下为 Windows 11 实机结果：WinForms 文本框、WinUI3 记事本编辑区、Windows Terminal 输入区对投递消息正常响应（点击聚焦 + `WM_CHAR` 输入，含中文）。反例同样明确：**WPF 应用整体不响应**投递的鼠标 / 文本消息（WPF 输入系统不消费 `PostMessage`）；**WinForms Button 投递后只获得焦点，Click 事件不触发**（依赖真实鼠标键态）；DirectX 渲染的游戏、以 `GetAsyncKeyState` 轮询输入的应用**天然不消费投递消息**。这三类只能用前台模式，不要为它们引入注入式方案（报毒根源）。
+- **先确认应用类型**。以下为 Windows 11 实机结果：WinForms 文本框与标准按钮（Click 正常）、WinUI3 记事本编辑区、Windows Terminal 输入区对投递消息正常响应（点击聚焦 + `WM_CHAR` 输入，含中文）。反例同样明确：**WPF 应用整体不响应**投递的鼠标 / 文本消息（WPF 输入系统不消费 `PostMessage`，伪造 `WM_ACTIVATE` / `WM_SETFOCUS` 实测无效）；DirectX 渲染的游戏、以 `GetAsyncKeyState` 轮询输入的应用**天然不消费投递消息**。这两类只能用前台模式，不要为它们引入注入式方案（报毒根源）。
 - **目标窗口是否最小化**：最小化时截图与输入不可用；runtime 会以 `SW_SHOWNOACTIVATE` 无焦点恢复并重试，恢复失败会显式报错。
 - **目标是否以管理员运行**：UIPI 会静默丢弃非提权进程投递的消息，runtime 在投递前预检目标进程提权状态并报错 —— 按提示以管理员运行 runtime。
 - **报「No target window is selected」**：还没绑定目标，先调 `open_application`（后台模式下即「选定目标窗口」，不抢焦点）。
