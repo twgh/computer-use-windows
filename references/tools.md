@@ -22,7 +22,7 @@
 
 | 参数 | 类型 | 必需 | 说明 |
 | --- | --- | --- | --- |
-| `apps` | `string[]` | 是 | 应用显示名（如 `"记事本"`）或 bundle id。显示名按大小写不敏感匹配已安装应用与运行中进程。工具描述里会列出本机候选名称（注册表安装项 ∪ 当前有可见窗口的进程，含 Store 应用），**优先从该清单里挑名字** |
+| `apps` | `string[]` | 是 | 应用显示名（如 `"记事本"`）、bundle id、exe 名（`demo.exe` / `demo`）或完整 exe 路径。显示名按大小写不敏感匹配已安装应用与运行中进程；路径按大小写/斜杠不敏感匹配。工具描述里会列出本机候选名称（注册表安装项 ∪ 当前有可见窗口的进程，含 Store 应用），**优先从该清单里挑名字** |
 | `reason` | `string` | 是 | 一句话说明任务（说明做什么，而不是怎么做） |
 | `clipboardRead` | `boolean` | 否 | 一并申请读取剪贴板 |
 | `clipboardWrite` | `boolean` | 否 | 一并申请写入剪贴板；授权后多行 `type` 会走剪贴板快路径 |
@@ -41,7 +41,7 @@
 
 - `windowLocations` 列出每个已授权应用窗口所在的显示器；Store 应用也会正确出现（运行时会把窗口还原到真正的宿主进程），可用它决定先 `switch_display` 到哪块屏。
 - 中途可以再次调用以追加应用；已授权的应用保持授权且不会重复出现在 `granted` 中。
-- `denied` 里 `reason: not_installed` 表示名字没解析到已安装应用 —— 换显示名或 bundle id 重试。
+- `denied` 里 `reason: not_installed` 表示名字没解析到已安装应用 —— 换显示名、bundle id、exe 名（`demo.exe`）或完整 exe 路径重试；exe 名/路径即使与 FileDescription 显示名不同（如显示名 `xui demo`、文件名 `demo.exe`）也能解析。
 - 走的是「先整体解析、再按优先级剔除」的流程（策略拒绝 > 用户拒绝 > tier），被剔除的应用不会进入授权。
 - 该工具**不触发**桌面会话锁的获取，首个实际动作工具才会持锁。
 
@@ -202,7 +202,7 @@ Windows 特例：桌面窗口归属 `explorer.exe`（显示名可能是「Window
 
 | 参数 | 类型 | 必需 | 说明 |
 | --- | --- | --- | --- |
-| `app` | `string` | 是 | 应用显示名或 bundle id |
+| `app` | `string` | 是 | 应用显示名、bundle id（exe 路径）、exe 名（带或不带 `.exe`）或完整 exe 路径；`demo.exe` 可解析到显示名为 `xui demo` 的应用 |
 | `window_title` | `string` | 否 | 仅后台模式：窗口标题的大小写不敏感子串，用于同一应用多窗口时精确选择（多个记事本 / 资源管理器窗口）。取 z-order 最上且匹配的窗口；省略则取该应用最上窗口。前台模式忽略 |
 
 把应用带到前台，未运行则启动。目标应用必须已在会话白名单中（先 `request_access`）。
@@ -222,9 +222,9 @@ Windows 特例：桌面窗口归属 `explorer.exe`（显示名可能是「Window
 
 `app` 的解析顺序（只在**已授权集合**内匹配，不查安装表，避免热路径上的 `listInstalledApps()` 开销）：
 
-1. 传入的正是已授权的 bundleId → 直接用；
+1. 传入的正是已授权的 bundleId（**大小写 / 斜杠不敏感**）→ 直接用；
 2. 显示名精确匹配（大小写不敏感）；
-3. 松匹配（**单向**）：已授权显示名包含输入，或输入等于 bundleId 的可执行文件名（去 `.exe`）—— 这样 `Notepad++` 能找到 `Notepad++ (64-bit x64)`、`pwsh` 能找到 `PowerShell 7`，与 `request_access` 的宽松解析对齐。反向包含是试过之后砍掉的：它会让 `Notepad++` 同时命中一个普通的 `Notepad` 授权，把唯一答案变成假歧义；
+3. 松匹配（**单向**）：已授权显示名包含输入，或输入与 bundleId 的可执行文件名（去 `.exe`）相等 —— `demo.exe`、`demo`、`D:\tools\demo.exe` 都能找到显示名为 `xui demo` 的授权。这样 `Notepad++` 能找到 `Notepad++ (64-bit x64)`、`pwsh` 能找到 `PowerShell 7`，与 `request_access` 的宽松解析对齐。反向包含是试过之后砍掉的：它会让 `Notepad++` 同时命中一个普通的 `Notepad` 授权，把唯一答案变成假歧义；
 4. 松匹配命中**多个** → 返回 `bad_args` 并列出候选，绝不静默挑一个（两者的 tier 与"用户以为批准了什么"可能不同）；
 5. 一个都不匹配 → 返回 `app_not_granted`，并把当前已授权的显示名列出来。旧文案在这里只会说「call request_access first」，而应用往往只是名字没对上，于是模型被推进重新授权的循环。
 
@@ -232,7 +232,7 @@ Windows 特例：桌面窗口归属 `explorer.exe`（显示名可能是「Window
 
 | 参数 | 类型 | 必需 | 说明 |
 | --- | --- | --- | --- |
-| `app` | `string` | 否 | 应用显示名或 bundle id；省略时列出所有已授权应用的窗口 |
+| `app` | `string` | 否 | 应用显示名、bundle id、exe 名或完整 exe 路径；省略时列出所有已授权应用的窗口 |
 
 只读工具：不注入输入、不截图、**不获取桌面锁**（与 `request_access` / `list_granted_applications` / `release_lock` 同属 defer 集合）。返回单行 JSON：
 

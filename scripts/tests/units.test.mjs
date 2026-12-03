@@ -491,6 +491,30 @@ test("zoomRegionToClient subtracts the client origin; foreground variant keeps i
   assert.equal(physical.x, (720 * demoShot.displayWidth) / demoShot.width + demoShot.originX);
 });
 
+test("app resolution accepts the exe name and path, not just the FileDescription", () => {
+  // Real case: demo.exe's FileDescription is "xui demo"; the model passed
+  // "demo.exe" or the full path and request_access answered not_installed.
+  const grant = { bundleId: "c:\\tools\\demo.exe", displayName: "xui demo" };
+  for (const name of ["xui demo", "demo", "demo.exe", "D:\\Tools\\Demo.EXE"]) {
+    const result = resolveGrantedApp(name, [grant]);
+    assert.equal(result.kind, "ok", `${name} should resolve`);
+    assert.equal(result.grant.bundleId, grant.bundleId);
+  }
+  assert.equal(resolveGrantedApp("nope.exe", [grant]).kind, "none");
+
+  const installed = [
+    { bundleId: grant.bundleId, displayName: grant.displayName, path: grant.bundleId },
+  ];
+  for (const name of ["xui demo", "demo", "demo.exe", "D:\\Tools\\Demo.EXE"]) {
+    const resolved = _test.resolveRequestedApps([name], installed, new Set())[0];
+    assert.equal(resolved.resolved?.bundleId, grant.bundleId, `${name} should resolve`);
+  }
+  assert.equal(
+    _test.resolveRequestedApps(["nope.exe"], installed, new Set())[0].resolved,
+    undefined,
+  );
+});
+
 test("execFileNoThrow reports a timeout instead of hanging", async () => {
   // A hung target app must not leave the helper (and the MCP call) waiting
   // forever; the bridge now kills it and surfaces "timed out" explicitly.

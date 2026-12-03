@@ -1008,6 +1008,26 @@ function looksLikeBundleId(s: string): boolean {
   return REVERSE_DNS_RE.test(s) && !s.includes(" ");
 }
 
+/**
+ * Case/path-separator insensitive key for a bundleId. On Windows a bundleId is
+ * an exe path (`c:\apps\foo.exe`), so a model that pastes the path from a
+ * terminal (`D:\Foo\Bar.EXE`) must still resolve — the old exact match was
+ * case-sensitive and separator-sensitive and answered `not_installed`.
+ */
+function normalizeAppKey(value: string): string {
+  return value.trim().replace(/\//g, "\\").toLowerCase();
+}
+
+/**
+ * Executable stem of a display name / exe name / path: `demo.exe`,
+ * `D:\x\demo.exe`, `demo` all become `demo`. Used so a model that passes the
+ * file name instead of the FileDescription display name still resolves.
+ */
+function executableStem(value: string): string {
+  const base = value.trim().split(/[\\/]/).pop() ?? "";
+  return base.replace(/\.exe$/i, "").toLowerCase();
+}
+
 function resolveRequestedApps(
   requestedNames: string[],
   installed: InstalledApp[],
@@ -1016,7 +1036,7 @@ function resolveRequestedApps(
   const byLowerDisplayName = new Map<string, InstalledApp>();
   const byBundleId = new Map<string, InstalledApp>();
   for (const app of installed) {
-    byBundleId.set(app.bundleId, app);
+    byBundleId.set(normalizeAppKey(app.bundleId), app);
     // Last write wins on collisions. Ambiguous-name handling (multiple
     // candidates in the dialog) is plan-documented but deferred — the
     // InstalledApps enumerator dedupes by bundle ID, so true display-name
@@ -1026,11 +1046,24 @@ function resolveRequestedApps(
 
   return requestedNames.map((requested): ResolvedAppRequest => {
     let resolved: InstalledApp | undefined;
-    if (looksLikeBundleId(requested)) {
-      resolved = byBundleId.get(requested);
+    // BundleId first WITHOUT the looksLikeBundleId gate: on Windows it is a
+    // path, which that macOS-shaped reverse-DNS regex rejects. Normalised so
+    // case / slash differences from a pasted path still match.
+    resolved = byBundleId.get(normalizeAppKey(requested));
+    if (!resolved) {
+      resolved = byLowerDisplayName.get(requested.trim().toLowerCase());
     }
     if (!resolved) {
-      resolved = byLowerDisplayName.get(requested.toLowerCase());
+      // The model often passes the exe name (`demo.exe`) while the display
+      // name is the FileDescription (`xui demo`). Resolve by executable stem
+      // only when exactly one candidate matches.
+      const stem = executableStem(requested);
+      if (stem) {
+        const matches = installed.filter(
+          (app) => executableStem(app.bundleId) === stem,
+        );
+        if (matches.length === 1) resolved = matches[0];
+      }
     }
     if (!resolved) {
       // Windows uninstall registry DisplayNames often carry a version suffix
@@ -3435,24 +3468,29 @@ export function resolveGrantedApp(
   app: string,
   allowedApps: readonly AppGrant[],
 ): GrantedAppResolution {
-  const lower = app.toLowerCase();
-  const stemOf = (bundleId: string) =>
-    (bundleId.split(/[\\/]/).pop() ?? "").replace(/\.exe$/, "");
+  const lower = app.trim().toLowerCase();
+  const normalized = normalizeAppKey(app);
+  const inputStem = executableStem(app);
 
   // Exact bundleId first, without the `looksLikeBundleId` gate: on Windows a
   // bundleId is a path (`c:\apps\…\notepad++.exe`), which that macOS-shaped
   // reverse-DNS regex rejects. It would make the "or pass the bundleId" advice
-  // in the errors below untrue.
-  const direct = allowedApps.find((g) => g.bundleId === app);
+  // in the errors below untrue. Normalised so a pasted path with different
+  // case / separators still matches.
+  const direct = allowedApps.find((g) => normalizeAppKey(g.bundleId) === normalized);
   if (direct) return { kind: "ok", grant: direct };
 
   const exact = allowedApps.find((g) => g.displayName.toLowerCase() === lower);
   if (exact) return { kind: "ok", grant: exact };
 
+  // A model that passes the exe name (`demo.exe`) or a path while the grant's
+  // display name is the FileDescription (`xui demo`) must still resolve; the
+  // old `stem === lower` compared `demo` with `demo.exe` and never matched.
   const loose = allowedApps.filter(
     (g) =>
       g.displayName.toLowerCase().includes(lower) ||
-      stemOf(g.bundleId).toLowerCase() === lower,
+      (inputStem && executableStem(g.bundleId) === inputStem) ||
+      normalizeAppKey(g.bundleId) === normalized,
   );
   if (loose.length === 1) return { kind: "ok", grant: loose[0] };
   if (loose.length > 1) return { kind: "ambiguous", grants: loose };
@@ -3491,7 +3529,7 @@ async function handleOpenApplication(
         `"${app}" does not match any granted application in this session` +
           (granted.length > 0
             ? ` (granted: ${granted.join(", ")}). Pass one of those display names ` +
-              `exactly, or the granted app's bundleId.`
+              `exactly, the granted app's exe name, or its bundleId (exe path).`
             : `. Call request_access first.`),
         "app_not_granted",
       );
@@ -3539,7 +3577,7 @@ async function handleOpenApplication(
       `"${app}" does not match any granted application in this session` +
         (granted.length > 0
           ? ` (granted: ${granted.join(", ")}). Pass one of those display names ` +
-            `exactly, or the granted app's bundleId.`
+            `exactly, the granted app's exe name, or its bundleId (exe path).`
           : `. Call request_access first.`),
       "app_not_granted",
     );
@@ -3698,7 +3736,8 @@ async function handleListWindows(
     if (resolution.kind === "none") {
       return errorResult(
         `"${app}" does not match any granted application in this session. ` +
-          `Call request_access first.`,
+          `Pass the display name, the exe name, or the bundleId (exe path), or ` +
+          `call request_access first.`,
         "app_not_granted",
       );
     }

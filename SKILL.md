@@ -102,7 +102,7 @@ Python 侧无需手动准备，首次调用工具时自动自举。
 
 严格按此顺序推进，每一步的结果都决定下一步：
 
-1. **`request_access`** —— 在任何其他工具之前必须调用。传入 `apps`（应用显示名或 bundle id，可一次传多个）与 `reason`（一句话说明任务）。**名字优先从工具描述里给出的本机候选清单里挑**（该清单既含已安装应用，也含当前有可见窗口的进程，包含 Store 应用），避免自己猜名字。返回 `granted` / `denied`；`denied` 中 `reason: not_installed` 表示名字没解析到应用，换名称或改用可执行文件路径重试。
+1. **`request_access`** —— 在任何其他工具之前必须调用。传入 `apps`（应用显示名、bundle id、exe 名或完整 exe 路径，可一次传多个）与 `reason`（一句话说明任务）。**名字优先从工具描述里给出的本机候选清单里挑**（该清单既含已安装应用，也含当前有可见窗口的进程，包含 Store 应用），避免自己猜名字。返回 `granted` / `denied`；`denied` 中 `reason: not_installed` 表示名字没解析到应用，换显示名、exe 名（`demo.exe`）或完整路径重试——exe 名/路径与 FileDescription 显示名不同（如显示名 `xui demo`、文件名 `demo.exe`）也能解析。
 2. **`screenshot`** —— 拿到当前画面。白名单为空时 `screenshot` 直接返回 `allowlist_empty` 错误。
 3. **动作** —— 点击 / 输入 / 按键 / 滚动 / 拖拽。坐标一律基于最近一次 `screenshot` 的图像像素。
 4. **回到第 2 步验证**，再决定下一个动作。

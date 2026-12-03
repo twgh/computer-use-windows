@@ -223,7 +223,7 @@ export function buildComputerUseTools(
             type: "array",
             items: { type: "string" },
             description:
-              "Application display names (e.g. \"Slack\", \"Calendar\") or bundle identifiers (e.g. \"com.tinyspeck.slackmacgap\"). Display names are resolved case-insensitively against installed apps." +
+              "Application display names (e.g. \"Slack\", \"Calendar\") or bundle identifiers (e.g. \"com.tinyspeck.slackmacgap\"). Display names are resolved case-insensitively against installed apps. On Windows the exe name (`demo.exe`) and the full exe path (`D:\\tools\\demo.exe`) also resolve, even when the display name is a different FileDescription (e.g. `xui demo`)." +
               installedAppsHint,
           },
           reason: {
@@ -509,7 +509,7 @@ export function buildComputerUseTools(
           app: {
             type: "string",
             description:
-              "Display name (e.g. \"Slack\") or bundle identifier (e.g. \"com.tinyspeck.slackmacgap\").",
+              "Display name (e.g. \"Slack\"), bundle identifier (e.g. \"com.tinyspeck.slackmacgap\"), or on Windows the exe name / full exe path (`demo.exe`, `D:\\tools\\demo.exe`). The latter two also match when the display name is a different FileDescription (`xui demo`).",
           },
           window_title: {
             type: "string",
