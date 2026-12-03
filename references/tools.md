@@ -125,11 +125,11 @@
 | `middle_click` | 是 | `full` |
 | `mouse_move` | 无该参数 | 任意（含 `read`） |
 
-- `mouse_move`：移动光标但不点击，可用于触发 hover 状态。
-- `left_click_drag`：必需 `coordinate`（终点），可选 `start_coordinate`（起点）。省略起点时从当前光标位置开始拖。终点要求 `full` tier。
+- `mouse_move`：移动光标但不点击，可用于触发 hover 状态。后台模式只向目标窗口投递 `WM_MOUSEMOVE` 并记住该位置，**不移动用户的真实光标**。
+- `left_click_drag`：必需 `coordinate`（终点），可选 `start_coordinate`（起点）。省略起点时从当前光标位置开始拖；后台模式从最后一次 `mouse_move` / 点击 / 滚动的位置开始。终点要求 `full` tier。
 - `scroll`：必需 `coordinate`、`scroll_direction`（`up` / `down` / `left` / `right`）、`scroll_amount`（整数 0–100，即滚动刻度数）。
-- `left_mouse_down` / `left_mouse_up`：无参数，作用于当前光标位置。先 `mouse_move` 定位。`left_mouse_down` 在按键已处于按下状态时返回 `state_conflict`；`left_mouse_up` 在未按下时调用是安全的。
-- `cursor_position`：无参数。返回相对最近一张截图的图像像素坐标（尚未截图时按逻辑点返回）。
+- `left_mouse_down` / `left_mouse_up`：无参数，作用于当前光标位置。先 `mouse_move` 定位。后台模式没有真实光标，二者投递到最后一次 `mouse_move` / 点击 / 滚动的位置（从未投递过则为客户区中心）。`left_mouse_down` 在前台模式按键已按下时返回 `state_conflict`；`left_mouse_up` 在未按下时调用是安全的。
+- `cursor_position`：无参数。前台模式返回相对最近一张截图的图像像素坐标（尚未截图时按逻辑点返回）；后台模式返回**用户真实光标**的逻辑点，仅供观察，不参与目标窗口的坐标换算。
 
 ### 坐标帧校验（先于一切鼠标动作）
 
@@ -165,10 +165,11 @@ Windows 特例：桌面窗口归属 `explorer.exe`（显示名可能是「Window
 | 参数 | 类型 | 必需 | 说明 |
 | --- | --- | --- | --- |
 | `text` | `string` | 是 | 要输入的文本 |
+| `encoding` | `"auto"` \| `"utf16"` \| `"mbcs"` | 否 | 仅后台模式：`WM_CHAR` 的编码。`auto`（默认）按窗口类探测；`utf16` 强制 UTF-16 码点；`mbcs` 强制 ANSI 代码页字节流。同一应用的不同控件可能不一致，按目标控件按次选择。优先级：本参数 > `COMPUTER_USE_TEXT_ENCODING` > `auto`；前台模式忽略 |
 
-- 输入到当前获得键盘焦点的位置（不指定目标应用）。
+- 输入到当前获得键盘焦点的位置（不指定目标应用）。后台模式投递到目标窗口内当前获焦的控件。
 - 支持换行（`\n` → Enter、`\t` → Tab）与任意 Unicode（中文、全角标点均正常），不经过 IME，与键盘布局无关。
-- 走的是 Unicode `SendInput`，逐字符发送，长文本会比 `write_clipboard` + `ctrl+v` 慢。连续普通字符合并在一次调用里下发，换行与制表符则各自拆成独立的按键调用（`\n` 必须是真正的 Enter，不能按文本插入）。
+- 前台模式走 Unicode `SendInput`，逐字符发送，长文本会比 `write_clipboard` + `ctrl+v` 慢。连续普通字符合并在一次调用里下发，换行与制表符则各自拆成独立的按键调用（`\n` 必须是真正的 Enter，不能按文本插入）。后台模式逐字符投递 `WM_CHAR`（`\n` / `\t` 走真实的 `WM_KEYDOWN` + `WM_CHAR` 序列），不经过剪贴板。
 - 快捷键请改用 `key`。
 
 ### `key`

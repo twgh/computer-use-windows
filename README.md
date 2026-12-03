@@ -48,7 +48,7 @@
 
 | 分类 | 工具 |
 | --- | --- |
-| 会话与权限 | `request_access`、`list_granted_applications`、`release_lock` |
+| 会话与权限 | `request_access`、`list_granted_applications`、`set_background_mode`、`release_lock` |
 | 截图 | `screenshot`、`zoom` |
 | 鼠标 | `left_click`、`double_click`、`triple_click`、`right_click`、`middle_click`、`left_click_drag`、`mouse_move`、`scroll`、`left_mouse_down`、`left_mouse_up`、`cursor_position` |
 | 键盘 | `type`、`key`、`hold_key` |
@@ -122,7 +122,7 @@ ARCHITECTURE.md        # 源码分层、调用链、不可破的不变式（维�
 SKILL.md               # 技能入口指引（使用 skill 的 agent 先读这个）
 README.md              # 本文件
 references/
-  tools.md             # 25 个 MCP 工具的完整参数与错误码
+  tools.md             # 26 个 MCP 工具的完整参数与错误码
   runtime.md           # 环境变量、helper 子命令、自举机制、数据落点
   troubleshooting.md   # 常见故障定位与处置
 project/

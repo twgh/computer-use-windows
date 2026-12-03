@@ -208,9 +208,9 @@ node <skill目录>/project/dist/cli.js call open_application --app Notepad
 | `read_clipboard` | — | 字符串 |
 | `write_clipboard` | `text` | `true` |
 | `resolve_target_window` | `bundleId` | `{hwnd, title, pid, elevated, selfElevated, clientOriginX/Y, clientWidth, clientHeight, windowBounds}`（后台模式：按 normcase exe 路径找最上可见窗口；最小化窗口以 `SW_SHOWNOACTIVATE` 无焦点恢复；无可见窗口报错） |
-| `window_screenshot` | `bundleId`、`region?{x,y,width,height}`（客户区像素）、`targetWidth?`、`targetHeight?` | `{base64, width, height, displayWidth/Height=客户区尺寸, originX/Y=客户区原点, clientWidth/Height, clientOriginX/Y, windowBounds, source: "printwindow"\|"wgc"}`（PrintWindow `PW_CLIENTONLY\|PW_RENDERFULLCONTENT`；全黑帧自动尝试 WGC 兜底，可选包 `windows-capture` 未安装则在错误里说明） |
+| `window_screenshot` | `bundleId`、`region?{x,y,width,height}`（客户区像素）、`targetWidth?`、`targetHeight?` | `{base64, width, height, displayWidth/Height=客户区尺寸, originX/Y=客户区原点, clientWidth/Height, clientOriginX/Y, windowBounds, source: "printwindow"\|"wgc", region?}`（PrintWindow `PW_CLIENTONLY\|PW_RENDERFULLCONTENT`；全黑帧自动尝试 WGC 兜底，可选包 `windows-capture` 未安装则在错误里说明。带 `region` 的裁剪图仍报告整个客户区的 `displayWidth/Height`，**不得作为坐标锚点**） |
 | `window_click` | `bundleId`、`x`、`y`（客户区像素）、`button`、`count`、`modifiers?` | `true`（PostMessage 投到坐标处最深子控件；第 2/3 次连击发 `WM_xBUTTONDBLCLK`；修饰键先 KEYDOWN 后 KEYUP） |
-| `window_type` | `bundleId`、`text` | `true`（`WM_CHAR` UTF-16 原生输入，中文免 IME；`\n`/`\t` 发真实按键序列） |
+| `window_type` | `bundleId`、`text`、`encoding?`（`auto`\|`utf16`\|`mbcs`） | `true`（`WM_CHAR` 输入，中文免 IME；`auto` 按 `IsWindowUnicode` 探测，`mbcs` 走 ANSI 代码页字节流；`\n`/`\t` 发真实按键序列） |
 | `window_key` | `bundleId`、`keySequence`、`repeat?` | `true`（`WM_KEYDOWN/UP`，lParam 带 scan code 与 extended 位；alt 走 `WM_SYSKEY*`） |
 | `window_hold_key` | `bundleId`、`keyNames`、`durationMs` | `true` |
 | `window_scroll` | `bundleId`、`x`、`y`、`deltaX?`、`deltaY?` | `true`（`WM_MOUSEWHEEL` / `WM_MOUSEHWHEEL`，delta×120，符号约定与前台 `scroll` 一致） |

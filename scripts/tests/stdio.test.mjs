@@ -260,10 +260,21 @@ test("set_background_mode flips routing without a restart", async (t) => {
   assert.ok(isError(bg), textOf(bg));
   assert.match(textOf(bg), /No target window is selected/);
 
+  // A static tool list would keep advertising the startup mode's wording
+  // forever. The CLI host passes `() => runtime.tools`, so tools/list must
+  // reflect the flip without a restart.
+  const bgList = await rpc("tools/list", {});
+  const bgClick = bgList.result.tools.find((tool) => tool.name === "left_click");
+  assert.match(bgClick.description, /target window must be selected/);
+  assert.doesNotMatch(bgClick.description, /frontmost application/);
+
   // Switch back and prove the FOREGROUND branch is live again: an unknown
   // monitor gets the monitor-resolution error, not the bg "not available".
   const off = await callTool("set_background_mode", { background: false });
   assert.ok(!isError(off), textOf(off));
+  const fgList = await rpc("tools/list", {});
+  const fgClick = fgList.result.tools.find((tool) => tool.name === "left_click");
+  assert.match(fgClick.description, /frontmost application/);
   const fg = await callTool("switch_display", { display: "Display 999 · nope" });
   if (skipIfLocked(fg, t)) return;
   assert.ok(isError(fg), textOf(fg));

@@ -26,6 +26,15 @@ import sys
 import time
 from pathlib import Path
 
+# A failing stage prints the child's output verbatim; on a Chinese Windows
+# install the console defaults to cp936 and `node --test` emits "ℹ", which
+# raised UnicodeEncodeError while printing the tail — hiding the real failure.
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
 ROOT = Path(__file__).resolve().parent.parent
 VENV_PY = ROOT / "project" / ".runtime" / "venv" / "Scripts" / "python.exe"
 NODE_TESTS = [

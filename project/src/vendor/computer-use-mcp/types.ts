@@ -142,9 +142,10 @@ export interface CuSubGates {
    * (PostMessage) and screenshots capture that window's client area, so the
    * user keeps the real mouse and keyboard. The frontmost gate, the
    * raise-window prepare step and the screen-space hit-test are meaningless
-   * here — gates retarget to the bound app's grant/tier instead. Startup-
-   * locked (like the coordinate mode) because tool descriptions and the
-   * coordinate rule text are built once from it.
+   * here — gates retarget to the bound app's grant/tier instead. Read fresh by
+   * `getChicagoSubGates`, so `set_background_mode` flips it at runtime; tool
+   * descriptions and `[COORD FRAME]` follow the current value (descriptions on
+   * the next `tools/list`, because the CLI host passes `() => runtime.tools`).
    */
   backgroundWindow: boolean;
 }
@@ -374,6 +375,16 @@ export interface ComputerUseSessionContext {
   /** Runtime toggle for background mode (the `set_background_mode` tool).
    *  `COMPUTER_USE_BACKGROUND` is only the startup default. */
   setBackgroundMode?(enabled: boolean): void;
+  /**
+   * Background mode's last posted pointer position in CLIENT pixels.
+   * `mouse_move` / click / scroll update it; `left_mouse_down` / `left_mouse_up`
+   * post there because background mode has no real cursor to read back
+   * (posting them to the client-area centre regardless of `mouse_move` made
+   * the documented "move first, then press" sequence a no-op).
+   */
+  getBackgroundMousePos?(): { x: number; y: number } | undefined;
+  /** Write-through for the background pointer position. */
+  onBackgroundMousePosChanged?(pos: { x: number; y: number }): void;
   /** Called after each screenshot. Host persists for respawn survival. */
   onScreenshotCaptured?(dims: ScreenshotDims): void;
   /**
@@ -443,6 +454,14 @@ export interface ComputerUseOverrides {
   /** Runtime toggle wired to the host's background-mode state. Undefined →
    *  `set_background_mode` reports the feature as unavailable. */
   onBackgroundModeChanged?: (enabled: boolean) => void;
+
+  /** Last posted pointer position (client px), read fresh per call. Undefined
+   *  until the first `mouse_move`/click/scroll — down/up then default to the
+   *  client-area centre. */
+  backgroundMousePos?: { x: number; y: number };
+
+  /** Write-through for the background pointer position. */
+  onBackgroundMousePosChanged?: (pos: { x: number; y: number }) => void;
 
   /**
    * User-configured auto-deny list (Settings → Desktop app → Computer Use).

@@ -52,6 +52,10 @@ export interface TargetWindowInfo {
 export interface WindowScreenshotResult extends ScreenshotResult {
   /** Which tier produced the image (`wgc` = Windows Graphics Capture fallback). */
   source: 'printwindow' | 'wgc'
+  /** Present when the capture was cropped. `displayWidth/Height` still describe
+   *  the WHOLE client area (the frame window_* commands consume), so a cropped
+   *  result must never be stored as `lastScreenshot` / a coordinate anchor. */
+  region?: { x: number; y: number; width: number; height: number } | null
   clientWidth: number
   clientHeight: number
   /** Client-area origin in virtual-screen coordinates (mirrors originX/Y). */

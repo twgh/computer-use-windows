@@ -101,7 +101,7 @@ CLI 只开放 5 个无输入工具（`request_access` / `screenshot` / `list_gra
 
 `createComputerUseMcpServer` 的第 5 个参数 `dispatch` 优先于 `context`：传了它就不会再 `bindSessionContext` 一次。
 
-后台模式（`COMPUTER_USE_BACKGROUND=1`，启动锁死）：输入与截图换目标，**门控框架复用、坐标数学零改动**。目标窗口按 bundleId 在 helper 侧每次调用重新解析（无 hwnd 缓存，应用重启免疫）；窗口截图以 `originX/Y = 客户区原点(ClientToScreen(0,0))`、`displayWidth/Height = 客户区尺寸` 报告，`scaleCoord` 因此原样产出客户区坐标；前台门 → 目标窗口授权/档位检查，`prepareForAction` 与屏幕命中测试在后台分支跳过，剪贴板守卫改看目标档位。`open_application` 在该模式变为「选定目标窗口」。`COMPUTER_USE_BACKGROUND` 只是启动默认值，`set_background_mode` 工具运行时切换（gates 读写覆盖态、tools 按 mode 惰性重建、`[COORD FRAME]` 逐轮取当前值；initialize 指令保持构建时语境，逐轮提醒才是切换后的权威文案）。零注入零钩子零驱动是刻意的交付边界（大漠报毒根源在注入/驱动层）。
+后台模式（`COMPUTER_USE_BACKGROUND=1` 为启动默认值，`set_background_mode` 可运行时切换）：输入与截图换目标，**门控框架复用、坐标数学零改动**。目标窗口按 bundleId 在 helper 侧每次调用重新解析（无 hwnd 缓存，应用重启免疫）；窗口截图以 `originX/Y = 客户区原点(ClientToScreen(0,0))`、`displayWidth/Height = 客户区尺寸` 报告，`scaleCoord` 因此原样产出客户区坐标；前台门 → 目标窗口授权/档位检查，`prepareForAction` 与屏幕命中测试在后台分支跳过，剪贴板守卫改看目标档位。`open_application` 在该模式变为「选定目标窗口」。运行时切换由 gates 的覆盖态驱动，tools 按 mode 惰性重建且 `tools/list` 每次重新求值，`[COORD FRAME]` 逐轮取当前值；initialize 指令保持构建时语境，逐轮提醒才是切换后的权威文案。零注入零钩子零驱动是刻意的交付边界（大漠报毒根源在注入/驱动层）。
 
 ## Windows 适配要点
 

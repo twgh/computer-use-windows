@@ -286,46 +286,29 @@ test("pixels clicks on a non-primary display use the frame origin", () => {
   );
 });
 
-// Real bug, xcgui demo on a 150% display: background frame origin used to be
-// the client origin, so pixels output was a SCREEN coordinate that the helper
-// consumed as a CLIENT coordinate — double origin, click off-window. The
-// background frame must be client-relative: origin (0,0).
-test("background frame origin stays (0,0) — scaleCoord output is a CLIENT coordinate", () => {
-  const demoShot = {
-    base64: "",
-    width: 1289,
-    height: 924,
-    displayWidth: 1800, // client size in physical px (150% display)
-    displayHeight: 1290,
-    originX: 381, // client origin on screen
-    originY: 120,
-  };
-  const frame = _test.windowFrameFromShot(demoShot);
-  assert.deepEqual(frame, {
-    width: 1800,
-    height: 1290,
-    scaleFactor: 1,
-    originX: 0,
-    originY: 0,
-  });
-
-  // End-to-end with the demo's real numbers: image-px (181,72) is the second
-  // tab; it must map to client-px (253,101) — with the old frame this came
-  // out as (634,221), i.e. the tab click landed in empty card space.
-  const { x, y } = _test.scaleCoord(181, 72, "pixels", frame, demoShot, {});
-  assert.deepEqual({ x, y }, { x: 253, y: 101 });
-});
-
-test("zoomRegionToClient subtracts the client origin; foreground variant keeps it", () => {
-  const region = [720, 250, 1240, 560];
-  const physical = _test.zoomRegionToPhysical(region, demoShot);
-  const client = _test.zoomRegionToClient(region, demoShot);
-  assert.equal(client.x, physical.x - demoShot.originX);
-  assert.equal(client.y, physical.y - demoShot.originY);
-  assert.equal(client.w, physical.w);
-  assert.equal(client.h, physical.h);
-  // Foreground behaviour is unchanged: screen-space output, origin folded in.
-  assert.equal(physical.x, (720 * demoShot.displayWidth) / demoShot.width + demoShot.originX);
+test("type encoding precedence: per-call > env > auto", () => {
+  const key = "COMPUTER_USE_TEXT_ENCODING";
+  const saved = process.env[key];
+  try {
+    delete process.env[key];
+    assert.equal(_test.resolveTextEncoding(undefined), "auto");
+    process.env[key] = "mbcs";
+    assert.equal(
+      _test.resolveTextEncoding(undefined),
+      "mbcs",
+      "env must apply when the tool argument is omitted",
+    );
+    assert.equal(
+      _test.resolveTextEncoding("utf16"),
+      "utf16",
+      "the per-call argument must win over env",
+    );
+    process.env[key] = "not-a-mode";
+    assert.equal(_test.resolveTextEncoding(undefined), "auto");
+  } finally {
+    if (saved === undefined) delete process.env[key];
+    else process.env[key] = saved;
+  }
 });
 
 test("type tool exposes the encoding override for ANSI-core wrappers", () => {

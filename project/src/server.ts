@@ -14,7 +14,7 @@ export async function runServer(): Promise<void> {
     runtime.adapter,
     runtime.coordinateMode,
     undefined,
-    runtime.tools,
+    () => runtime.tools,
     runtime.invokeRaw,
     () => runtime.getBackgroundMode(),
   )

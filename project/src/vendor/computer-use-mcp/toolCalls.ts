@@ -321,9 +321,10 @@ function windowFrameFromShot(shot: ScreenshotResult): DisplayGeometry {
 
 /**
  * Background zoom: the model's region is image-px of the WINDOW screenshot,
- * and window_screenshot crops the PrintWindow bitmap in CLIENT pixels — so
- * unlike the foreground path there is no display origin to add. Folding the
- * capture-time downsample ratio alone yields the client-space crop.
+ * and window_screenshot crops the PrintWindow bitmap in CLIENT pixels. The
+ * shared foreground transform folds in the shot's client origin (it targets
+ * virtual-screen coordinates), so subtract that origin again: the net result
+ * is the capture-time downsample ratio alone, in client space.
  */
 function zoomRegionToClient(
   region: [number, number, number, number],
@@ -2859,11 +2860,30 @@ async function handleClickVariant(
       count,
       modifiers,
     );
+    // A foreground click parks the real cursor on the point; mirror that so a
+    // following left_mouse_down lands where the model last pointed.
+    overrides.onBackgroundMousePosChanged?.({ x, y });
     return okText(`Posted ${button} click to the target window.`);
   }
 
   await adapter.executor.click(x, y, button, count, modifiers);
   return okText("Clicked.");
+}
+
+/**
+ * WM_CHAR encoding for background `type`, most-specific first:
+ * per-call `encoding` argument > `COMPUTER_USE_TEXT_ENCODING` env > "auto"
+ * (window-class probe). Resolved HERE, not in the executor: the executor used
+ * to own the env fallback but only after a truthy `textEncoding`, and the
+ * handler always passed a concrete value — so the env could never win.
+ */
+export function resolveTextEncoding(
+  raw: unknown,
+): "auto" | "utf16" | "mbcs" {
+  if (raw === "auto" || raw === "utf16" || raw === "mbcs") return raw;
+  const env = process.env.COMPUTER_USE_TEXT_ENCODING;
+  if (env === "auto" || env === "utf16" || env === "mbcs") return env;
+  return "auto";
 }
 
 async function handleType(
@@ -2875,8 +2895,15 @@ async function handleType(
   const text = requireString(args, "text");
   if (text instanceof Error) return errorResult(text.message, "bad_args");
   const rawEncoding = args.encoding;
-  const encoding =
-    rawEncoding === "utf16" || rawEncoding === "mbcs" ? rawEncoding : "auto";
+  if (
+    rawEncoding !== undefined &&
+    rawEncoding !== "auto" &&
+    rawEncoding !== "utf16" &&
+    rawEncoding !== "mbcs"
+  ) {
+    return errorResult('"encoding" must be "auto", "utf16", or "mbcs".', "bad_args");
+  }
+  const encoding = resolveTextEncoding(rawEncoding);
 
   const gate = await runInputActionGates(
     adapter,
@@ -3082,6 +3109,7 @@ async function handleScroll(
 
   if (subGates.backgroundWindow) {
     await adapter.executor.windowScroll(overrides.backgroundTarget!.bundleId, x, y, dx, dy);
+    overrides.onBackgroundMousePosChanged?.({ x, y });
     return okText("Scroll posted to the target window.");
   }
 
@@ -3156,10 +3184,15 @@ async function handleDrag(
   // The `to` endpoint uses "mouse_full" (not "mouse"): dropping text onto a
   // terminal inserts it as if typed (Windows text drag-drop). Same threat as
   // right-click→Paste. `from` stays "mouse" — picking up is a read.
-  // Background mode has no cursor to read; the helper defaults the drag start
-  // to the client-area centre. `fromPoint` only feeds the hit-test gate below,
-  // which is skipped in background mode — `to` is an inert stand-in.
-  const fromPoint = from ?? (subGates.backgroundWindow ? to : await adapter.executor.getCursorPosition());
+  // Background mode has no real cursor to read; use the last posted pointer
+  // position (mouse_move / click), falling back to the client-area centre in
+  // the helper when nothing has been posted yet. `fromPoint` only feeds the
+  // hit-test gate below, which is skipped in background mode.
+  const fromPoint =
+    from ??
+    (subGates.backgroundWindow
+      ? (overrides.backgroundMousePos ?? to)
+      : await adapter.executor.getCursorPosition());
   const fromGate = await runHitTestGate(
     adapter,
     overrides,
@@ -3180,7 +3213,12 @@ async function handleDrag(
   if (toGate) return toGate;
 
   if (subGates.backgroundWindow) {
-    await adapter.executor.windowDrag(overrides.backgroundTarget!.bundleId, from, to);
+    await adapter.executor.windowDrag(
+      overrides.backgroundTarget!.bundleId,
+      from ?? overrides.backgroundMousePos,
+      to,
+    );
+    overrides.onBackgroundMousePosChanged?.({ x: to.x, y: to.y });
     return okText("Drag posted to the target window.");
   }
 
@@ -3241,6 +3279,7 @@ async function handleMoveMouse(
     // WM_MOUSEMOVE to the bound window (hover states). No cursor to move —
     // mouseButtonHeld never applies on this path.
     await adapter.executor.windowMoveMouse(overrides.backgroundTarget!.bundleId, x, y);
+    overrides.onBackgroundMousePosChanged?.({ x, y });
     return okText("Moved (posted to the target window).");
   }
 
@@ -3812,11 +3851,16 @@ async function handleLeftMouseDown(
   // whole purpose. All three are batchable, so the bypass is atomic.
   // Background mode: there is no real cursor to hit-test or hold down. The
   // posted button state lives in the TARGET APP (it saw WM_LBUTTONDOWN), so
-  // the mouseButtonHeld module flag is meaningless here.
+  // the mouseButtonHeld module flag is meaningless here. The gate above
+  // already ran (and retargeted to the bound window's grant/tier) — do not
+  // run it twice. Press where the model last pointed (mouse_move / click).
   if (subGates.backgroundWindow) {
-    const gate = await runInputActionGates(adapter, overrides, subGates, "mouse");
-    if (gate) return gate;
-    await adapter.executor.windowMouseDown(overrides.backgroundTarget!.bundleId);
+    const pos = overrides.backgroundMousePos;
+    await adapter.executor.windowMouseDown(
+      overrides.backgroundTarget!.bundleId,
+      pos?.x,
+      pos?.y,
+    );
     return okText("Mouse button posted down to the target window.");
   }
 
@@ -3869,7 +3913,12 @@ async function handleLeftMouseUp(
   if (subGates.backgroundWindow) {
     const gate = await runInputActionGates(adapter, overrides, subGates, "mouse");
     if (gate) return gate;
-    await adapter.executor.windowMouseUp(overrides.backgroundTarget!.bundleId);
+    const pos = overrides.backgroundMousePos;
+    await adapter.executor.windowMouseUp(
+      overrides.backgroundTarget!.bundleId,
+      pos?.x,
+      pos?.y,
+    );
     return okText("Mouse button posted up to the target window.");
   }
 
@@ -4424,6 +4473,7 @@ export const _test = {
   zoomRegionToPhysical,
   zoomRegionToClient,
   windowFrameFromShot,
+  resolveTextEncoding,
   coordToPercentageForPixelCompare,
   segmentGraphemes,
   decodedByteLength,

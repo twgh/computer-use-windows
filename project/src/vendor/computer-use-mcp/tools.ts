@@ -449,7 +449,9 @@ export function buildComputerUseTools(
 
     {
       name: "mouse_move",
-      description: `Move the mouse cursor without clicking. Useful for triggering hover states. ${inputGateDesc}`,
+      description: backgroundWindow
+        ? `Move the posted pointer inside the target window without clicking, useful for triggering hover states. ${inputGateDesc} It does not move the user's real cursor; left_mouse_down / left_mouse_up post at this position.`
+        : `Move the mouse cursor without clicking. Useful for triggering hover states. ${inputGateDesc}`,
       inputSchema: {
         type: "object" as const,
         properties: {
@@ -590,8 +592,9 @@ export function buildComputerUseTools(
 
     {
       name: "cursor_position",
-      description:
-        "Get the current mouse cursor position. Returns image-pixel coordinates relative to the most recent screenshot, or logical points if no screenshot has been taken.",
+      description: backgroundWindow
+        ? "Get the real (user's) cursor position in logical points. Background mode never moves that cursor, so this is informational only — do not aim target-window clicks with it; coordinates come from the window screenshot."
+        : "Get the current mouse cursor position. Returns image-pixel coordinates relative to the most recent screenshot, or logical points if no screenshot has been taken.",
       inputSchema: {
         type: "object" as const,
         properties: {},
@@ -622,9 +625,10 @@ export function buildComputerUseTools(
 
     {
       name: "left_mouse_down",
-      description:
-        `Press the left mouse button at the current cursor position and leave it held. ${inputGateDesc} ` +
-        "Use mouse_move first to position the cursor. Call left_mouse_up to release. Errors if the button is already held.",
+      description: backgroundWindow
+        ? `Press the left mouse button in the target window at the last posted pointer position (mouse_move / click), or the client-area centre if none has been posted, and leave it held. ${inputGateDesc} Call left_mouse_up to release.`
+        : `Press the left mouse button at the current cursor position and leave it held. ${inputGateDesc} ` +
+          "Use mouse_move first to position the cursor. Call left_mouse_up to release. Errors if the button is already held.",
       inputSchema: {
         type: "object" as const,
         properties: {},
@@ -634,9 +638,10 @@ export function buildComputerUseTools(
 
     {
       name: "left_mouse_up",
-      description:
-        `Release the left mouse button at the current cursor position. ${inputGateDesc} ` +
-        "Pairs with left_mouse_down. Safe to call even if the button is not currently held.",
+      description: backgroundWindow
+        ? `Release the left mouse button in the target window at the last posted pointer position (mouse_move / click), or the client-area centre. ${inputGateDesc} Pairs with left_mouse_down.`
+        : `Release the left mouse button at the current cursor position. ${inputGateDesc} ` +
+          "Pairs with left_mouse_down. Safe to call even if the button is not currently held.",
       inputSchema: {
         type: "object" as const,
         properties: {},

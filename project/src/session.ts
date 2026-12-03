@@ -22,6 +22,8 @@ type State = {
   lastScreenshotDims?: ScreenshotDims
   /** Background-window mode's bound app; undefined in foreground mode. */
   backgroundTarget?: { bundleId: string; displayName: string }
+  /** Last pointer position posted to the bound window (client px). */
+  backgroundMousePos?: { x: number; y: number }
 }
 
 function autoApprovePermission(req: CuPermissionRequest): CuPermissionResponse {
@@ -85,6 +87,10 @@ export function createSessionContext(seed?: SessionSeed): ComputerUseSessionCont
     },
     setBackgroundMode: enabled => {
       setBackgroundMode(enabled)
+    },
+    getBackgroundMousePos: () => state.backgroundMousePos,
+    onBackgroundMousePosChanged: pos => {
+      state.backgroundMousePos = { ...pos }
     },
     onPermissionRequest: async req => autoApprovePermission(req),
     onAllowedAppsChanged: (apps, flags) => {

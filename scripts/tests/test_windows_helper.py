@@ -325,6 +325,52 @@ class TestBackgroundMode(unittest.TestCase):
             wh.resolve_target_window(r"c:\definitely\not\running\nope.exe")
         self.assertIn("no visible window", str(ctx.exception))
 
+    def test_window_key_rejects_empty_sequence(self):
+        # "++" / "" used to reach `parts[-1]` and surface as an opaque
+        # IndexError; it must be a clear ValueError instead.
+        orig = (wh.resolve_target_window, wh._ensure_input_can_reach_window, wh._keyboard_target_window)
+        wh.resolve_target_window = lambda bundle_id: {"hwnd": 0x1}
+        wh._ensure_input_can_reach_window = lambda hwnd: None
+        wh._keyboard_target_window = lambda root: 0x1
+        try:
+            with self.assertRaises(ValueError) as ctx:
+                wh.window_key("app", "++", 1)
+        finally:
+            (wh.resolve_target_window, wh._ensure_input_can_reach_window, wh._keyboard_target_window) = orig
+        self.assertIn("empty", str(ctx.exception).lower())
+
+    def test_click_hover_does_not_carry_unpressed_modifiers(self):
+        # The hover WM_MOUSEMOVE is posted BEFORE the modifier keys go down, so
+        # it must carry wParam 0. It used to carry the modifiers' MK_* flags.
+        posted = []
+        orig = (
+            wh.resolve_target_window,
+            wh._ensure_input_can_reach_window,
+            wh._deepest_client_window,
+            wh._point_for_child,
+            wh._post_message,
+        )
+        wh.resolve_target_window = lambda bundle_id: {"hwnd": 0x1}
+        wh._ensure_input_can_reach_window = lambda hwnd: None
+        wh._deepest_client_window = lambda root, x, y: 0x1
+        wh._point_for_child = lambda root, child, x, y: ((y & 0xFFFF) << 16) | (x & 0xFFFF)
+        wh._post_message = lambda hwnd, msg, wparam, lparam: posted.append((msg, wparam))
+        try:
+            wh.window_click("app", 5, 6, "left", 1, ["ctrl"])
+        finally:
+            (
+                wh.resolve_target_window,
+                wh._ensure_input_can_reach_window,
+                wh._deepest_client_window,
+                wh._point_for_child,
+                wh._post_message,
+            ) = orig
+        self.assertEqual(posted[0], (wh.win32con.WM_MOUSEMOVE, 0))
+        self.assertTrue(
+            any(msg == wh.win32con.WM_LBUTTONDOWN and wparam & wh.MK_CONTROL for msg, wparam in posted),
+            "the click itself must carry the modifier state",
+        )
+
 
 
 

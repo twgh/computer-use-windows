@@ -132,7 +132,7 @@ Python 侧无需手动准备，首次调用工具时自动自举。
 | `left_click_drag` | `coordinate`(终点) | `start_coordinate` | 拖拽；省略起点则从当前光标拖 |
 | `mouse_move` | `coordinate` | — | 移动光标，可触发 hover |
 | `scroll` | `coordinate`, `scroll_direction`, `scroll_amount` | — | 方向 up/down/left/right，刻度 0–100 |
-| `type` | `text` | — | 向当前焦点输入文本，支持换行与中文 |
+| `type` | `text` | `encoding`（后台模式：`auto`/`utf16`/`mbcs`） | 向当前焦点输入文本，支持换行与中文 |
 | `key` | `text` | `repeat`(1–100) | 按键或组合键，如 `ctrl+c`、`ctrl+shift+s` |
 | `hold_key` | `text`, `duration` | — | 按住组合键，秒（0–100） |
 | `left_mouse_down` | — | — | 按下左键并保持 |
@@ -142,6 +142,7 @@ Python 侧无需手动准备，首次调用工具时自动自举。
 | `open_application` | `app` | — | 启动或把应用带到前台；须已在白名单 |
 | `switch_display` | `display` | — | 切换截图目标显示器，或传 `auto` 复位 |
 | `list_granted_applications` | — | — | 查看白名单、授权 flag 与当前坐标模式 |
+| `set_background_mode` | `background` | — | 运行时切换前后台模式（`true` 后台 / `false` 前台），下一次调用生效；不获取桌面锁 |
 | `release_lock` | — | — | 任务结束时释放桌面会话锁，让并发的另一个 agent 会话接管；未持锁时幂等成功 |
 | `read_clipboard` | — | — | 需 `clipboardRead` |
 | `write_clipboard` | `text` | — | 需 `clipboardWrite` |
@@ -167,7 +168,7 @@ Python 侧无需手动准备，首次调用工具时自动自举。
 - `normalized_0_100` 模式：给出相对目标显示器的百分比（0–100）。
 - **`zoom` 的坐标基准不变**：放大图仅用于观察，后续点击仍以全屏截图为基准。
 - `cursor_position` 返回的是相对最近一张截图的图像像素坐标（未截图时按逻辑点）。
-- `left_mouse_down` / `left_mouse_up` 作用于当前光标位置，需先用 `mouse_move` 定位。
+- `left_mouse_down` / `left_mouse_up` 作用于当前光标位置，需先用 `mouse_move` 定位。后台模式没有真实光标，二者投递到最后一次 `mouse_move` / 点击 / 滚动的位置（尚未投递过则为客户区中心）。
 
 ### 多显示器与 DPI
 
@@ -234,6 +235,6 @@ Python 侧无需手动准备，首次调用工具时自动自举。
 
 ## 十、参考文件
 
-- `references/tools.md` —— 25 个 MCP 工具的完整参数与返回结构、`computer_batch` 动作 schema、错误码表。
+- `references/tools.md` —— 26 个 MCP 工具的完整参数与返回结构、`computer_batch` 动作 schema、错误码表。
 - `references/runtime.md` —— 全部环境变量、CLI 只读子命令、Python helper 子命令、venv 自举机制、目录结构与数据落点。
 - `references/troubleshooting.md` —— 构建 / 自举 / 输入 / 多屏 / 提权等常见故障的定位与处置。

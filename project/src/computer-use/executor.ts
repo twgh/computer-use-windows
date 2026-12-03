@@ -273,7 +273,12 @@ export function createCliExecutor(opts: {
       const resolved = await callPythonHelper<TargetWindowInfo>('resolve_target_window', {
         bundleId: opts.bundleId,
       })
-      const [targetW, targetH] = screenshotTargetDims(resolved.clientWidth, resolved.clientHeight)
+      // Target the CROP, not the whole client area. A zoom region is captured
+      // at native client pixels; sizing it by the full-window budget upscaled
+      // it with LANCZOS (a 520x310 region became ~1389x995 — blurry and huge).
+      const regionW = opts.region?.w ?? resolved.clientWidth
+      const regionH = opts.region?.h ?? resolved.clientHeight
+      const [targetW, targetH] = screenshotTargetDims(regionW, regionH)
       return callPythonHelper('window_screenshot', {
         bundleId: opts.bundleId,
         region: opts.region
@@ -299,22 +304,13 @@ export function createCliExecutor(opts: {
       // types whatever is in the SHARED clipboard, but the user is actively
       // using it — stashing/overwriting their clipboard for a multiline paste is
       // background mode's cardinal sin. WM_CHAR encoding, most-specific first:
-      // per-call tool argument > COMPUTER_USE_TEXT_ENCODING env > "auto"
-      // (window-class probe). "mbcs" overrides for wrappers that register a
-      // Unicode class around an ANSI core (xcgui) — there UTF-16 code units
-      // arrive reinterpreted as DBCS bytes and CJK turns to garbage.
-      const encodingEnv = process.env.COMPUTER_USE_TEXT_ENCODING
-      let encoding: 'auto' | 'utf16' | 'mbcs' = 'auto'
-      if (textEncoding === 'utf16' || textEncoding === 'mbcs' || textEncoding === 'auto') {
-        encoding = textEncoding
-      } else if (
-        encodingEnv === 'mbcs' ||
-        encodingEnv === 'utf16' ||
-        encodingEnv === 'auto'
-      ) {
-        encoding = encodingEnv
-      }
-      await callPythonHelper('window_type', { bundleId, text, encoding })
+      // The caller (handleType → resolveTextEncoding) already applied
+      // per-call argument > COMPUTER_USE_TEXT_ENCODING env > "auto". "mbcs"
+      // overrides for wrappers that register a Unicode class around an ANSI
+      // core (xcgui) — there UTF-16 code units arrive reinterpreted as DBCS
+      // bytes and CJK turns to garbage. env is read per tool call there, not
+      // here, so the precedence has ONE implementation.
+      await callPythonHelper('window_type', { bundleId, text, encoding: textEncoding ?? 'auto' })
     },
 
     async windowKey(bundleId: string, keySequence: string, repeat?: number): Promise<void> {

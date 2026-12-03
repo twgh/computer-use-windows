@@ -279,6 +279,7 @@ export function bindSessionContext(
       coordinateMode,
       selectedDisplayId: ctx.getSelectedDisplayId(),
       backgroundTarget: ctx.getBackgroundTarget?.(),
+      backgroundMousePos: ctx.getBackgroundMousePos?.(),
       displayPinnedByModel: ctx.getDisplayPinnedByModel?.(),
       displayResolvedForApps: ctx.getDisplayResolvedForApps?.(),
       lastScreenshot:
@@ -299,6 +300,7 @@ export function bindSessionContext(
       onDisplayResolvedForApps: ctx.onDisplayResolvedForApps,
       onBackgroundTargetSelected: ctx.onBackgroundTargetSelected,
       onBackgroundModeChanged: ctx.setBackgroundMode,
+      onBackgroundMousePosChanged: ctx.onBackgroundMousePosChanged,
       onTeachModeActivated: ctx.onTeachModeActivated,
       onTeachStep: ctx.onTeachStep,
       onTeachWorking: ctx.onTeachWorking,
@@ -340,7 +342,13 @@ export function createComputerUseMcpServer(
   adapter: ComputerUseHostAdapter,
   coordinateMode: CoordinateMode,
   context?: ComputerUseSessionContext,
-  tools?: Tool[],
+  /**
+   * Tool list. A FUNCTION is resolved on every `tools/list` so a runtime mode
+   * flip (`set_background_mode`) reaches the model without a restart: the
+   * descriptions are mode-flavoured, and a static array would keep advertising
+   * the startup mode's wording forever. The CLI host passes `() => runtime.tools`.
+   */
+  tools?: Tool[] | (() => Tool[]),
   /**
    * An already-bound dispatcher. Preferred over `context`: the CLI host binds
    * once in `runtime.ts` so its non-MCP callers share one last-screenshot cell
@@ -380,12 +388,14 @@ export function createComputerUseMcpServer(
   // needs an executor round trip the server factory can't do. Building it here
   // instead would overwrite that enrichment — `setRequestHandler` on the same
   // schema replaces the previous handler silently. One handler, one source.
-  const toolList =
-    tools ??
-    buildComputerUseTools(adapter.executor.capabilities, coordinateMode, undefined, bgNow());
+  const resolveTools = (): Tool[] =>
+    typeof tools === "function"
+      ? tools()
+      : (tools ??
+        buildComputerUseTools(adapter.executor.capabilities, coordinateMode, undefined, bgNow()));
 
   server.setRequestHandler(ListToolsRequestSchema, async () =>
-    adapter.isDisabled() ? { tools: [] } : { tools: toolList },
+    adapter.isDisabled() ? { tools: [] } : { tools: resolveTools() },
   );
 
   const call =

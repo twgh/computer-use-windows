@@ -1835,7 +1835,9 @@ def window_click(
 
     # Hover first: apps that track WM_MOUSEMOVE (hover menus, XCGUI state
     # engines) treat a click without motion as the pointer never having arrived.
-    _post_message(child, win32con.WM_MOUSEMOVE, up_mk, lparam)
+    # wParam 0: the modifiers are not pressed yet (they go down below); carrying
+    # their MK_* flags here would report a key state the app cannot have.
+    _post_message(child, win32con.WM_MOUSEMOVE, 0, lparam)
     for vk in mod_vks:
         _post_key(child, vk, False)
     try:
@@ -1912,7 +1914,10 @@ def window_key(bundle_id: str, sequence: str, repeat: int) -> None:
     root = resolve_target_window(bundle_id)["hwnd"]
     _ensure_input_can_reach_window(root)
     child = _keyboard_target_window(root)
-    parts = [_vk_for(normalize_key(part)) for part in str(sequence).split("+") if part.strip()]
+    names = [part for part in str(sequence).split("+") if part.strip()]
+    if not names:
+        raise ValueError("Key sequence is empty")
+    parts = [_vk_for(normalize_key(part)) for part in names]
     for _ in range(max(1, repeat)):
         for vk in parts[:-1]:
             _post_key(child, vk, False)
@@ -2163,6 +2168,12 @@ def window_screenshot(
             "clientOriginY": target["clientOriginY"],
             "windowBounds": target["windowBounds"],
             "source": source,
+            # Present only for a cropped capture: displayWidth/Height still
+            # describe the WHOLE client area (the window_* commands' frame),
+            # so a region image must never be stored as a coordinate anchor.
+            "region": (
+                {"x": rx, "y": ry, "width": rw, "height": rh} if region else None
+            ),
         }
     )
     return result
