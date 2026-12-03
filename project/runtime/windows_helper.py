@@ -1722,12 +1722,26 @@ def _deepest_client_window(root: int, client_x: int, client_y: int) -> int:
     sx, sy = _client_point_to_screen(root, client_x, client_y)
     hwnd = root
     for _ in range(16):  # depth guard; real nesting never comes close
+        # Keep PHYSICAL client coordinates. ChildWindowFromPointEx compares
+        # against child rects in the CALLER's DPI space (this process is
+        # per-monitor v2), unlike the posted message lParam which the target
+        # interprets in its own logical space (see _msg_scale). Scaling here
+        # too made a virtualized WinForms hit-test walk to the wrong child.
         pt = wintypes.POINT(*_screen_point_to_client(hwnd, sx, sy))
         child = user32.ChildWindowFromPointEx(hwnd, pt, CWP_SKIPINVISIBLE | CWP_SKIPTRANSPARENT)
         if not child or child == hwnd:
             return hwnd
         hwnd = child
     return hwnd
+
+
+def _window_monitor_scale(hwnd: int) -> float:
+    """Effective DPI scale of the monitor a window sits on (1.0 on failure)."""
+    try:
+        left, top, right, bottom = win32gui.GetWindowRect(hwnd)
+        return _monitor_scale_factor(left, top, right - left, bottom - top)
+    except Exception:
+        return 1.0
 
 
 def _msg_scale(hwnd: int) -> float:
@@ -1737,10 +1751,15 @@ def _msg_scale(hwnd: int) -> float:
     ClientToScreen and the PrintWindow bitmap all speak PHYSICAL pixels. A
     DPI-virtualized target (unaware / system-aware window — most self-drawn
     DirectUI apps) interprets posted message coordinates in its OWN logical
-    space instead: physical × 96 / GetDpiForWindow(hwnd). Posting physical
-    numbers straight through lands every coordinate scaled by windowDpi/96
+    space instead: physical ÷ the MONITOR's effective scale. Posting physical
+    numbers straight through lands every coordinate scaled by that factor
     off-target (150% display → every click 1.5× too far down-right).
-    Per-monitor aware targets (v1/v2) consume physical coordinates as-is.
+
+    The monitor scale, NOT GetDpiForWindow: an unaware window answers with the
+    SYSTEM DPI (96 on a 100%-system / 150%-monitor setup), so the old
+    96/GetDpiForWindow ratio was 1.0 and the whole virtualization invisible —
+    a WinForms button never received the click. Per-monitor aware targets
+    (v1/v2) consume physical coordinates as-is.
     """
     try:
         ctx = user32.GetWindowDpiAwarenessContext(hwnd)
@@ -1749,6 +1768,9 @@ def _msg_scale(hwnd: int) -> float:
         if user32.AreDpiAwarenessContextsEqual(ctx, _DPI_CTX_PER_MONITOR_AWARE_V2) or \
                 user32.AreDpiAwarenessContextsEqual(ctx, _DPI_CTX_PER_MONITOR_AWARE):
             return 1.0
+        monitor_scale = _window_monitor_scale(hwnd)
+        if monitor_scale > 0:
+            return 1.0 / monitor_scale
         dpi = user32.GetDpiForWindow(hwnd)
         if not dpi:
             return 1.0
@@ -2030,6 +2052,43 @@ def _near_uniform_dark(image: Image.Image) -> bool:
     return all(mx <= 8 and mx - _mn <= 2 for _mn, mx in extrema)
 
 
+def _is_black_region(image: Image.Image) -> bool:
+    """True when every channel is near-black (an empty margin, not content)."""
+    if image.width <= 0 or image.height <= 0:
+        return True
+    return all(mx <= 8 for _mn, mx in image.convert("RGB").getextrema())
+
+
+def _stretch_virtualized_capture(image: Image.Image, hwnd: int, cw: int, ch: int) -> Image.Image:
+    """Fill a DPI-virtualized PrintWindow capture out to the PHYSICAL client area.
+
+    PrintWindow renders such a window in its OWN logical space: on a 150%
+    display a 930x570 physical client comes back as 620x380 of content in the
+    top-left corner with black margins. The screenshot frame is physical
+    (GetClientRect / scaleCoord / _msg_scale all speak physical), so handing
+    that image back would put the model's coordinates in LOGICAL space and
+    _msg_scale would then scale them a second time — a WinForms button at
+    logical (80,140) ended up receiving (53,93) and the click vanished.
+    Stretching the content to the physical size keeps image pixels == the
+    coordinates _point_for_child expects. A window that already renders
+    physical (no black margins) is left untouched."""
+    if cw <= 1 or ch <= 1:
+        return image
+    factor = _msg_scale(hwnd)
+    if factor == 1.0:
+        return image
+    logical_w = max(1, round(cw * factor))
+    logical_h = max(1, round(ch * factor))
+    if (logical_w, logical_h) == (cw, ch):
+        return image
+    right_empty = logical_w >= cw or _is_black_region(image.crop((logical_w, 0, cw, ch)))
+    bottom_empty = logical_h >= ch or _is_black_region(image.crop((0, logical_h, cw, ch)))
+    if not (right_empty and bottom_empty):
+        return image
+    content = image.crop((0, 0, min(logical_w, cw), min(logical_h, ch)))
+    return content.resize((cw, ch), Image.Resampling.LANCZOS)
+
+
 def _wgc_capture(hwnd: int, target: dict[str, Any]) -> Image.Image | None:
     """Windows Graphics Capture one-shot for hwnd — the OBS mechanism, pure
     user mode (no injection, no hooks). Renders occluded and GPU-composited
@@ -2141,6 +2200,11 @@ def window_screenshot(
         if wgc is not None and not _near_uniform_dark(wgc):
             image = wgc
             source = "wgc"
+    if source == "printwindow":
+        # DPI-virtualized targets render logical-sized content into the
+        # top-left of the physical bitmap; stretch it so image pixels stay in
+        # the physical frame the click path consumes (see the helper).
+        image = _stretch_virtualized_capture(image, hwnd, cw, ch)
     if _near_uniform_dark(image):
         raise RuntimeError(
             "The target window rendered an empty (uniform dark) frame. It is "

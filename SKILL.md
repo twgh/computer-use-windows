@@ -221,7 +221,7 @@ Python 侧无需手动准备，首次调用工具时自动自举。
 
 能力边界（遇到错误按此理解，不要盲目重试）：
 
-- **消息驱动的 UI 正常工作**（Win32、XCGUI / DirectUI 自绘窗口、WinForms）；DirectX 渲染的游戏、以 `GetAsyncKeyState` 轮询输入的应用**不响应投递消息**。
+- **消息驱动的 UI 正常工作**（Win32、XCGUI / DirectUI 自绘窗口、WinForms 文本框、WinUI3 记事本编辑区、Windows Terminal 的输入区）；但实测有三类边界：**WPF 应用整体不响应**投递的鼠标 / 文本消息；**WinForms Button 的 Click 事件**依赖真实鼠标键态，投递后按钮会获得焦点但 Click 不触发（按钮类交互改用前台模式）；DirectX 渲染的游戏、以 `GetAsyncKeyState` 轮询输入的应用同样不响应。
 - **hover 状态依赖真实光标的框架**（XCGUI 的状态引擎即此类），且点击会**路由给真实光标悬停的元素**：光标不在窗口客户区内时点击被应用整体忽略；光标悬停在某个交互控件上时，投递的点击会被该控件吞掉（哪怕 lParam 指向别的控件）。表现为"投递成功但 UI 毫无反应"——先把真实光标驻留到窗口内**无交互元素的空白区**（标题栏空白最佳，会短暂占用用户光标位置）再重试，或改用前台模式。不要向这类窗口投递 WM_ACTIVATE / WM_SETFOCUS：实测会破坏其后续投递点击。DPI 虚拟化窗口的坐标差异由 runtime 自动处理，模型侧无需做任何换算；文本编码默认按窗口类探测（UTF-16 码点 / ANSI 代码页字节流），但**同一应用内不同控件可能不一致**（实测 xcgui：对话框输入框吃 UTF-16 码点、表单页文本框吃 GBK 字节流）——此时用 `type` 的 `"encoding": "mbcs"|"utf16"` 按目标控件按次选择；全局默认可用 `COMPUTER_USE_TEXT_ENCODING=mbcs|utf16|auto`（MCP 配置 env，重启 server 生效）。
 - 窗口最小化时截图与输入不可用；runtime 会以 `SW_SHOWNOACTIVATE` 无焦点恢复窗口（不抢用户焦点），恢复失败则显式报错。
 - 目标应用以管理员运行而 runtime 不是时，UIPI 会静默丢弃投递消息 —— runtime 显式报错，需以管理员运行 runtime。

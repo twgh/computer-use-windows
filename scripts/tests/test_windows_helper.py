@@ -374,22 +374,63 @@ class TestBackgroundMode(unittest.TestCase):
 
 
 
+class TestVirtualizedCapture(unittest.TestCase):
+    """A DPI-virtualized window renders its PrintWindow at LOGICAL size into the
+    top-left of the physical bitmap. The screenshot frame is physical, so the
+    content must be stretched — otherwise the model reads logical pixels and
+    _msg_scale scales them a second time (a WinForms click vanished)."""
+
+    def setUp(self):
+        self._orig = wh._msg_scale
+
+    def tearDown(self):
+        wh._msg_scale = self._orig
+
+    def _virtualized_frame(self):
+        from PIL import Image
+        image = Image.new("RGB", (930, 570), (0, 0, 0))
+        image.paste(Image.new("RGB", (620, 380), (200, 200, 200)), (0, 0))
+        return image
+
+    def test_stretches_logical_content_to_physical(self):
+        wh._msg_scale = lambda hwnd: 96.0 / 144.0
+        out = wh._stretch_virtualized_capture(self._virtualized_frame(), 0x1, 930, 570)
+        self.assertEqual(out.size, (930, 570))
+        self.assertFalse(
+            wh._is_black_region(out.crop((700, 0, 930, 570))),
+            "the right margin must be filled with content after stretching",
+        )
+
+    def test_leaves_physical_capture_untouched(self):
+        from PIL import Image
+        image = Image.new("RGB", (930, 570), (200, 200, 200))
+        wh._msg_scale = lambda hwnd: 96.0 / 144.0
+        self.assertIs(wh._stretch_virtualized_capture(image, 0x1, 930, 570), image)
+
+    def test_per_monitor_window_is_untouched(self):
+        image = self._virtualized_frame()
+        wh._msg_scale = lambda hwnd: 1.0
+        self.assertIs(wh._stretch_virtualized_capture(image, 0x1, 930, 570), image)
+
+
 class TestMsgScale(unittest.TestCase):
     """Regression: posted message coordinates went out in PHYSICAL pixels while
     DPI-virtualized targets (xcgui demo on a 150% display) interpret them in
     their own logical space — every click landed 1.5x off down-right. A
     per-monitor target hides the bug (factor 1.0), which is why it survived."""
 
-    def _stub(self, ctx, dpi):
+    def _stub(self, ctx, dpi, monitor_scale):
         wh.user32.GetWindowDpiAwarenessContext = lambda hwnd: ctx
         wh.user32.AreDpiAwarenessContextsEqual = lambda a, b: ctx in (-3, -4)
         wh.user32.GetDpiForWindow = lambda hwnd: dpi
+        wh._window_monitor_scale = lambda hwnd: monitor_scale
 
     def setUp(self):
         self._orig = (
             wh.user32.GetWindowDpiAwarenessContext,
             wh.user32.AreDpiAwarenessContextsEqual,
             wh.user32.GetDpiForWindow,
+            wh._window_monitor_scale,
         )
 
     def tearDown(self):
@@ -397,22 +438,30 @@ class TestMsgScale(unittest.TestCase):
             wh.user32.GetWindowDpiAwarenessContext,
             wh.user32.AreDpiAwarenessContextsEqual,
             wh.user32.GetDpiForWindow,
+            wh._window_monitor_scale,
         ) = self._orig
 
     def test_pm_v2_window_uses_physical(self):
-        self._stub(-4, 144)
+        self._stub(-4, 144, 1.5)
         self.assertEqual(wh._msg_scale(0x123456), 1.0)
 
     def test_pm_v1_window_uses_physical(self):
-        self._stub(-3, 144)
+        self._stub(-3, 144, 1.5)
         self.assertEqual(wh._msg_scale(0x123456), 1.0)
 
-    def test_unaware_window_rescales_by_96_over_window_dpi(self):
-        self._stub(-1, 144)
-        self.assertAlmostEqual(wh._msg_scale(0x123456), 96.0 / 144.0)
+    def test_unaware_window_uses_monitor_scale(self):
+        self._stub(-1, 144, 1.5)
+        self.assertAlmostEqual(wh._msg_scale(0x123456), 2.0 / 3.0)
 
-    def test_system_aware_at_96_is_identity(self):
-        self._stub(-2, 96)
+    def test_unaware_window_with_system_dpi_96_still_rescales(self):
+        # Real WinForms case: the window answers GetDpiForWindow() with the
+        # SYSTEM dpi (96) even though its monitor runs at 150%. The old
+        # 96/GetDpiForWindow ratio was therefore 1.0 and every click missed.
+        self._stub(-1, 96, 1.5)
+        self.assertAlmostEqual(wh._msg_scale(0x123456), 2.0 / 3.0)
+
+    def test_system_aware_on_a_100_percent_monitor_is_identity(self):
+        self._stub(-2, 96, 1.0)
         self.assertEqual(wh._msg_scale(0x123456), 1.0)
 
 
@@ -448,6 +497,27 @@ class TestPointForChildDpi(unittest.TestCase):
         wh._msg_scale = lambda hwnd: 1.0
         lp = wh._point_for_child(0x1, 0x1, 253, 101)
         self.assertEqual((lp & 0xFFFF, (lp >> 16) & 0xFFFF), (253, 101))
+
+    def test_deepest_client_window_hit_tests_in_physical_space(self):
+        # ChildWindowFromPointEx compares child rects in the CALLER's DPI
+        # space (this process is per-monitor v2), so the point must stay
+        # physical. Scaling it by _msg_scale walked a virtualized WinForms
+        # hit-test to the wrong child and the posted click never arrived.
+        seen = []
+        orig_child = wh.user32.ChildWindowFromPointEx
+        wh._client_point_to_screen = lambda hwnd, cx, cy: (cx + 381, cy + 120)
+        wh._screen_point_to_client = lambda hwnd, sx, sy: (sx - 381, sy - 120)
+        wh._msg_scale = lambda hwnd: 96.0 / 144.0
+        wh.user32.ChildWindowFromPointEx = lambda hwnd, pt, flags: (
+            seen.append((pt.x, pt.y)),
+            0x1,
+        )[1]
+        try:
+            child = wh._deepest_client_window(0x1, 120, 210)
+        finally:
+            wh.user32.ChildWindowFromPointEx = orig_child
+        self.assertEqual(child, 0x1)
+        self.assertEqual(seen[0], (120, 210))
 
 
 class TestWindowScrollLparam(unittest.TestCase):
