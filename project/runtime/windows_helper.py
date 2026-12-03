@@ -1634,7 +1634,17 @@ def _window_client_geometry(hwnd: int) -> dict[str, int]:
     }
 
 
-def resolve_target_window(bundle_id: str) -> dict[str, Any]:
+def _window_title_matches(title: str, wanted: str | None) -> bool:
+    """Case-insensitive substring match; an empty filter matches everything."""
+    if not wanted:
+        return True
+    return wanted.strip().lower() in (title or "").lower()
+
+
+def resolve_target_window(
+    bundle_id: str,
+    window_title: str | None = None,
+) -> dict[str, Any]:
     """Current best window of the bound app, resolved fresh on every call.
 
     The helper is stateless (one process per command), so a cached hwnd would go
@@ -1644,10 +1654,16 @@ def resolve_target_window(bundle_id: str) -> dict[str, Any]:
     with SW_SHOWNOACTIVATE — capture and posted input need a shown window, and
     NOACTIVATE keeps the user's focus untouched, which is the whole point of
     this mode.
+
+    `window_title` is a case-insensitive SUBSTRING filter, for apps with several
+    windows (two notepads, several Explorer windows): the topmost match wins.
+    It is passed on every window_* command, not just at bind time, because each
+    command re-resolves.
     """
     wanted = os.path.normcase(str(bundle_id).strip())
     if not wanted:
         raise RuntimeError("Missing app identifier")
+    wanted_title = (window_title or "").strip()
     topmost: int | None = None
     minimized: int | None = None
 
@@ -1657,7 +1673,10 @@ def resolve_target_window(bundle_id: str) -> dict[str, Any]:
             return True  # z-order: first match is the topmost visible one
         if not win32gui.IsWindowVisible(hwnd):
             return True
-        if not (win32gui.GetWindowText(hwnd) or "").strip():
+        title = win32gui.GetWindowText(hwnd) or ""
+        if not title.strip():
+            return True
+        if not _window_title_matches(title, wanted_title):
             return True
         path = get_process_path(resolve_window_pid(hwnd))
         if not path or os.path.normcase(path) != wanted:
@@ -1672,6 +1691,12 @@ def resolve_target_window(bundle_id: str) -> dict[str, Any]:
     win32gui.EnumWindows(callback, None)
     hwnd = topmost if topmost is not None else minimized
     if hwnd is None:
+        if wanted_title:
+            raise RuntimeError(
+                f"The target application ({wanted}) has no visible window whose "
+                f"title contains {wanted_title!r}. Start it (or drop the title "
+                "filter), then call open_application again to re-select it."
+            )
         raise RuntimeError(
             f"The target application ({wanted}) currently has no visible window. "
             "Start it, then call open_application again to re-select it."
@@ -1690,6 +1715,7 @@ def resolve_target_window(bundle_id: str) -> dict[str, Any]:
         "title": win32gui.GetWindowText(hwnd) or "",
         "pid": int(pid),
         "bundleId": wanted,
+        "windowTitle": wanted_title or None,
         "elevated": process_is_elevated(pid),
         "selfElevated": _SELF_ELEVATED,
         "windowBounds": {"x": int(wx), "y": int(wy), "width": int(wx2 - wx), "height": int(wy2 - wy)},
@@ -1842,8 +1868,9 @@ def window_click(
     button: str,
     count: int,
     modifiers: list[str] | None,
+    window_title: str | None = None,
 ) -> None:
-    root = resolve_target_window(bundle_id)["hwnd"]
+    root = resolve_target_window(bundle_id, window_title)["hwnd"]
     _ensure_input_can_reach_window(root)
     button = button or "left"
     if button not in _WINDOW_BUTTONS:
@@ -1878,8 +1905,13 @@ def window_click(
             _post_key(child, vk, True)
 
 
-def window_type(bundle_id: str, text: str, encoding: str = "auto") -> None:
-    root = resolve_target_window(bundle_id)["hwnd"]
+def window_type(
+    bundle_id: str,
+    text: str,
+    encoding: str = "auto",
+    window_title: str | None = None,
+) -> None:
+    root = resolve_target_window(bundle_id, window_title)["hwnd"]
     _ensure_input_can_reach_window(root)
     child = _keyboard_target_window(root)
     # Some wrappers register a Unicode window class around an ANSI core
@@ -1932,8 +1964,13 @@ def window_type(bundle_id: str, text: str, encoding: str = "auto") -> None:
         time.sleep(0.008)
 
 
-def window_key(bundle_id: str, sequence: str, repeat: int) -> None:
-    root = resolve_target_window(bundle_id)["hwnd"]
+def window_key(
+    bundle_id: str,
+    sequence: str,
+    repeat: int,
+    window_title: str | None = None,
+) -> None:
+    root = resolve_target_window(bundle_id, window_title)["hwnd"]
     _ensure_input_can_reach_window(root)
     child = _keyboard_target_window(root)
     names = [part for part in str(sequence).split("+") if part.strip()]
@@ -1953,8 +1990,13 @@ def window_key(bundle_id: str, sequence: str, repeat: int) -> None:
         time.sleep(0.01)
 
 
-def window_hold_key(bundle_id: str, key_names: list[str], duration_ms: int) -> None:
-    root = resolve_target_window(bundle_id)["hwnd"]
+def window_hold_key(
+    bundle_id: str,
+    key_names: list[str],
+    duration_ms: int,
+    window_title: str | None = None,
+) -> None:
+    root = resolve_target_window(bundle_id, window_title)["hwnd"]
     _ensure_input_can_reach_window(root)
     child = _keyboard_target_window(root)
     vks = [_vk_for(normalize_key(k)) for k in key_names]
@@ -1967,8 +2009,15 @@ def window_hold_key(bundle_id: str, key_names: list[str], duration_ms: int) -> N
             _post_key(child, vk, True)
 
 
-def window_scroll(bundle_id: str, x: int, y: int, delta_x: int, delta_y: int) -> None:
-    root = resolve_target_window(bundle_id)["hwnd"]
+def window_scroll(
+    bundle_id: str,
+    x: int,
+    y: int,
+    delta_x: int,
+    delta_y: int,
+    window_title: str | None = None,
+) -> None:
+    root = resolve_target_window(bundle_id, window_title)["hwnd"]
     _ensure_input_can_reach_window(root)
     child = _deepest_client_window(root, x, y)
     # WM_MOUSEWHEEL's lParam is SCREEN coordinates (GetMessagePos space), not
@@ -1989,8 +2038,13 @@ def window_scroll(bundle_id: str, x: int, y: int, delta_x: int, delta_y: int) ->
         _post_message(child, win32con.WM_MOUSEHWHEEL, (delta << 16) | 0, lparam)
 
 
-def window_drag(bundle_id: str, from_point: dict[str, int] | None, to_point: dict[str, int]) -> None:
-    root = resolve_target_window(bundle_id)["hwnd"]
+def window_drag(
+    bundle_id: str,
+    from_point: dict[str, int] | None,
+    to_point: dict[str, int],
+    window_title: str | None = None,
+) -> None:
+    root = resolve_target_window(bundle_id, window_title)["hwnd"]
     _ensure_input_can_reach_window(root)
     to_x = int(to_point["x"])
     to_y = int(to_point["y"])
@@ -2015,15 +2069,25 @@ def window_drag(bundle_id: str, from_point: dict[str, int] | None, to_point: dic
     _post_message(child, win32con.WM_LBUTTONUP, 0, lparam)
 
 
-def window_move(bundle_id: str, x: int, y: int) -> None:
-    root = resolve_target_window(bundle_id)["hwnd"]
+def window_move(
+    bundle_id: str,
+    x: int,
+    y: int,
+    window_title: str | None = None,
+) -> None:
+    root = resolve_target_window(bundle_id, window_title)["hwnd"]
     _ensure_input_can_reach_window(root)
     child = _deepest_client_window(root, x, y)
     _post_message(child, win32con.WM_MOUSEMOVE, 0, _point_for_child(root, child, x, y))
 
 
-def window_mouse_down(bundle_id: str, x: int | None, y: int | None) -> None:
-    root = resolve_target_window(bundle_id)["hwnd"]
+def window_mouse_down(
+    bundle_id: str,
+    x: int | None,
+    y: int | None,
+    window_title: str | None = None,
+) -> None:
+    root = resolve_target_window(bundle_id, window_title)["hwnd"]
     _ensure_input_can_reach_window(root)
     geom = _window_client_geometry(root)
     cx = int(x) if x is not None else geom["clientWidth"] // 2
@@ -2033,14 +2097,207 @@ def window_mouse_down(bundle_id: str, x: int | None, y: int | None) -> None:
     _post_message(child, win32con.WM_LBUTTONDOWN, MK_LBUTTON, _point_for_child(root, child, cx, cy))
 
 
-def window_mouse_up(bundle_id: str, x: int | None, y: int | None) -> None:
-    root = resolve_target_window(bundle_id)["hwnd"]
+def window_mouse_up(
+    bundle_id: str,
+    x: int | None,
+    y: int | None,
+    window_title: str | None = None,
+) -> None:
+    root = resolve_target_window(bundle_id, window_title)["hwnd"]
     _ensure_input_can_reach_window(root)
     geom = _window_client_geometry(root)
     cx = int(x) if x is not None else geom["clientWidth"] // 2
     cy = int(y) if y is not None else geom["clientHeight"] // 2
     child = _deepest_client_window(root, cx, cy)
     _post_message(child, win32con.WM_LBUTTONUP, 0, _point_for_child(root, child, cx, cy))
+
+
+# ---------------------------------------------------------------------------
+# UI Automation channel (optional, explicit).
+#
+# WPF/XAML apps ignore posted mouse/keyboard messages (their input provider
+# reads the real message queue position / activation state), but expose a full
+# UIA tree. This channel is pure user-mode COM — no injection, no hooks, no
+# cursor movement — and is used only when the caller explicitly asks for it
+# (left_click/type `via_uia: true`). It is the reliable route for WPF buttons
+# and text boxes; the message path stays the default for Win32/WinForms/XCGUI.
+#
+# comtypes is an OPTIONAL dependency: without it these commands fail with an
+# install hint instead of breaking the message channel.
+# ---------------------------------------------------------------------------
+
+_UIA_CACHE: dict[str, Any] = {}
+
+
+def _uia_automation():
+    cached = _UIA_CACHE.get("automation")
+    if cached:
+        return cached
+    try:
+        import comtypes.client  # type: ignore
+    except Exception:
+        raise RuntimeError(
+            "The UI Automation channel needs the optional `comtypes` package in "
+            "the runtime venv: pip install comtypes"
+        )
+    try:
+        comtypes.client.GetModule("UIAutomationCore.dll")
+        from comtypes.gen import UIAutomationClient as UIA  # type: ignore
+
+        automation = comtypes.client.CreateObject(
+            UIA.CUIAutomation, interface=UIA.IUIAutomation
+        )
+    except Exception as exc:
+        raise RuntimeError(f"UI Automation is unavailable: {exc}") from exc
+    cached = (automation, UIA)
+    _UIA_CACHE["automation"] = cached
+    return cached
+
+
+def _uia_element_at(target: dict[str, Any], client_x: int, client_y: int):
+    """Deepest element of the TARGET WINDOW tree whose bounds contain the point.
+
+    Not ElementFromPoint: that answers with whatever is topmost on the screen,
+    so an occluded target (the whole point of background mode) resolves to the
+    window covering it — a real run returned Explorer's list items for a WPF
+    text box. FindAll walks the bound window's own tree, independent of z-order.
+    """
+    automation, UIA = _uia_automation()
+    sx, sy = _client_point_to_screen(target["hwnd"], client_x, client_y)
+    try:
+        root = automation.ElementFromHandle(target["hwnd"])
+        elements = root.FindAll(UIA.TreeScope_Descendants, automation.CreateTrueCondition())
+    except Exception as exc:
+        raise RuntimeError(
+            f"UI Automation could not walk the target window tree: {exc}"
+        ) from exc
+    best = root
+    best_area: int | None = None
+    for index in range(elements.Length):
+        try:
+            element = elements.GetElement(index)
+            rect = element.CurrentBoundingRectangle
+        except Exception:
+            continue
+        if rect.left <= sx < rect.right and rect.top <= sy < rect.bottom:
+            area = max(1, (rect.right - rect.left) * (rect.bottom - rect.top))
+            if best_area is None or area < best_area:
+                best, best_area = element, area
+    return best
+
+
+def _uia_parent(automation: Any, element: Any) -> Any:
+    try:
+        parent = automation.ControlViewWalker.GetParentElement(element)
+    except Exception:
+        return None
+    # comtypes hands back a NULL POINTER (truthy object, NULL COM ptr) at the
+    # desktop root; treat it as "no parent" instead of letting the next
+    # property access raise ValueError.
+    return parent if parent else None
+
+
+def _uia_try(element: Any, UIA: Any, pattern_id: int, interface: Any, method: str, *args) -> bool:
+    try:
+        pattern = element.GetCurrentPattern(pattern_id)
+        pattern = pattern.QueryInterface(interface)
+        getattr(pattern, method)(*args)
+        return True
+    except Exception:
+        return False
+
+
+def _uia_set_value_element(element: Any, UIA: Any, text: str) -> bool:
+    if _uia_try(element, UIA, UIA.UIA_ValuePatternId, UIA.IUIAutomationValuePattern, "SetValue", text):
+        return True
+    if _uia_try(
+        element,
+        UIA,
+        UIA.UIA_LegacyIAccessiblePatternId,
+        UIA.IUIAutomationLegacyIAccessiblePattern,
+        "SetValue",
+        text,
+    ):
+        return True
+    return False
+
+
+def uia_invoke(bundle_id: str, x: int, y: int, window_title: str | None = None) -> None:
+    """Invoke the control at client px (x, y) via UI Automation.
+
+    Walks up from the deepest element (a WPF button's text block is its own
+    element). InvokePattern is tried across the WHOLE chain first: the deepest
+    text element often exposes LegacyIAccessiblePattern with a no-op
+    DoDefaultAction, which must not shadow the button's real Invoke one level
+    up.
+    """
+    target = resolve_target_window(bundle_id, window_title)
+    _ensure_input_can_reach_window(target["hwnd"])
+    automation, UIA = _uia_automation()
+    chain = []
+    node = _uia_element_at(target, x, y)
+    for _ in range(8):
+        if node is None:
+            break
+        chain.append(node)
+        node = _uia_parent(automation, node)
+    for node in chain:
+        if _uia_try(node, UIA, UIA.UIA_InvokePatternId, UIA.IUIAutomationInvokePattern, "Invoke"):
+            return
+    for node in chain:
+        if _uia_try(
+            node,
+            UIA,
+            UIA.UIA_SelectionItemPatternId,
+            UIA.IUIAutomationSelectionItemPattern,
+            "Select",
+        ):
+            return
+        if _uia_try(node, UIA, UIA.UIA_TogglePatternId, UIA.IUIAutomationTogglePattern, "Toggle"):
+            return
+    for node in chain:
+        if _uia_try(
+            node,
+            UIA,
+            UIA.UIA_LegacyIAccessiblePatternId,
+            UIA.IUIAutomationLegacyIAccessiblePattern,
+            "DoDefaultAction",
+        ):
+            return
+    raise RuntimeError(
+        "No invokable UI Automation element at that point. The control may not "
+        "expose Invoke/DoDefaultAction/Select/Toggle — use foreground mode for it."
+    )
+
+
+def uia_set_value(
+    bundle_id: str,
+    x: int,
+    y: int,
+    text: str,
+    window_title: str | None = None,
+) -> None:
+    """REPLACE the value of the control at client px (x, y) via UIA.
+
+    ValuePattern.SetValue has no notion of a caret: this replaces the whole
+    field rather than typing at the cursor. That is the honest semantic for
+    WPF/XAML inputs, which the message channel cannot reach at all.
+    """
+    target = resolve_target_window(bundle_id, window_title)
+    _ensure_input_can_reach_window(target["hwnd"])
+    automation, UIA = _uia_automation()
+    node = _uia_element_at(target, x, y)
+    for _ in range(8):
+        if node is None:
+            break
+        if _uia_set_value_element(node, UIA, str(text or "")):
+            return
+        node = _uia_parent(automation, node)
+    raise RuntimeError(
+        "The control at that point does not expose ValuePattern/"
+        "LegacyIAccessible SetValue — use the message channel (`type`) or "
+        "foreground mode."
+    )
 
 
 def _near_uniform_dark(image: Image.Image) -> bool:
@@ -2187,8 +2444,9 @@ def window_screenshot(
     region: dict[str, int] | None,
     resize: tuple[int, int] | None,
     coord_grid: bool,
+    window_title: str | None = None,
 ) -> dict[str, Any]:
-    target = resolve_target_window(bundle_id)
+    target = resolve_target_window(bundle_id, window_title)
     hwnd = target["hwnd"]
     cw, ch = target["clientWidth"], target["clientHeight"]
     if cw <= 0 or ch <= 0:
@@ -2408,7 +2666,14 @@ def main() -> int:
             json_output({"ok": True, "result": True})
             return 0
         if command == "resolve_target_window":
-            json_output({"ok": True, "result": resolve_target_window(str(payload["bundleId"]))})
+            json_output(
+                {
+                    "ok": True,
+                    "result": resolve_target_window(
+                        str(payload["bundleId"]), payload.get("windowTitle")
+                    ),
+                }
+            )
             return 0
         if command == "window_screenshot":
             resize = None
@@ -2423,6 +2688,7 @@ def main() -> int:
                         region,
                         resize,
                         bool(payload.get("coordGrid")),
+                        payload.get("windowTitle"),
                     ),
                 }
             )
@@ -2435,6 +2701,7 @@ def main() -> int:
                 str(payload.get("button") or "left"),
                 int(payload.get("count") or 1),
                 payload.get("modifiers"),
+                payload.get("windowTitle"),
             )
             json_output({"ok": True, "result": True})
             return 0
@@ -2443,15 +2710,26 @@ def main() -> int:
                 str(payload["bundleId"]),
                 str(payload.get("text") or ""),
                 str(payload.get("encoding") or "auto"),
+                payload.get("windowTitle"),
             )
             json_output({"ok": True, "result": True})
             return 0
         if command == "window_key":
-            window_key(str(payload["bundleId"]), str(payload["keySequence"]), int(payload.get("repeat") or 1))
+            window_key(
+                str(payload["bundleId"]),
+                str(payload["keySequence"]),
+                int(payload.get("repeat") or 1),
+                payload.get("windowTitle"),
+            )
             json_output({"ok": True, "result": True})
             return 0
         if command == "window_hold_key":
-            window_hold_key(str(payload["bundleId"]), list(payload.get("keyNames") or []), int(payload.get("durationMs") or 0))
+            window_hold_key(
+                str(payload["bundleId"]),
+                list(payload.get("keyNames") or []),
+                int(payload.get("durationMs") or 0),
+                payload.get("windowTitle"),
+            )
             json_output({"ok": True, "result": True})
             return 0
         if command == "window_scroll":
@@ -2461,6 +2739,7 @@ def main() -> int:
                 int(payload["y"]),
                 int(payload.get("deltaX") or 0),
                 int(payload.get("deltaY") or 0),
+                payload.get("windowTitle"),
             )
             json_output({"ok": True, "result": True})
             return 0
@@ -2469,19 +2748,48 @@ def main() -> int:
                 str(payload["bundleId"]),
                 payload.get("from"),
                 payload["to"],
+                payload.get("windowTitle"),
             )
             json_output({"ok": True, "result": True})
             return 0
         if command == "window_move":
-            window_move(str(payload["bundleId"]), int(payload["x"]), int(payload["y"]))
+            window_move(
+                str(payload["bundleId"]),
+                int(payload["x"]),
+                int(payload["y"]),
+                payload.get("windowTitle"),
+            )
             json_output({"ok": True, "result": True})
             return 0
         if command == "window_mouse_down":
-            window_mouse_down(str(payload["bundleId"]), payload.get("x"), payload.get("y"))
+            window_mouse_down(
+                str(payload["bundleId"]), payload.get("x"), payload.get("y"), payload.get("windowTitle")
+            )
             json_output({"ok": True, "result": True})
             return 0
         if command == "window_mouse_up":
-            window_mouse_up(str(payload["bundleId"]), payload.get("x"), payload.get("y"))
+            window_mouse_up(
+                str(payload["bundleId"]), payload.get("x"), payload.get("y"), payload.get("windowTitle")
+            )
+            json_output({"ok": True, "result": True})
+            return 0
+        if command == "uia_invoke":
+            uia_invoke(
+                str(payload["bundleId"]),
+                int(payload["x"]),
+                int(payload["y"]),
+                payload.get("windowTitle"),
+            )
+            json_output({"ok": True, "result": True})
+            return 0
+        if command == "uia_set_value":
+            uia_set_value(
+                str(payload["bundleId"]),
+                int(payload["x"]),
+                int(payload["y"]),
+                str(payload.get("text") or ""),
+                payload.get("windowTitle"),
+            )
             json_output({"ok": True, "result": True})
             return 0
         error_output(f"Unknown command: {command}", code="bad_command")

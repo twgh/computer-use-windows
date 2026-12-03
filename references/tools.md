@@ -125,6 +125,7 @@
 | `middle_click` | 是 | `full` |
 | `mouse_move` | 无该参数 | 任意（含 `read`） |
 
+- `left_click` 额外支持 `via_uia`（仅后台模式）：对坐标处的控件走 UI Automation 默认动作（Invoke / DoDefaultAction / Select / Toggle），用于 WPF/XAML 等不消费投递消息的应用；需要 runtime venv 安装可选依赖 `comtypes`。只支持左键单击（默认动作），双击/右键等仍走消息通道。
 - `mouse_move`：移动光标但不点击，可用于触发 hover 状态。后台模式只向目标窗口投递 `WM_MOUSEMOVE` 并记住该位置，**不移动用户的真实光标**。
 - `left_click_drag`：必需 `coordinate`（终点），可选 `start_coordinate`（起点）。省略起点时从当前光标位置开始拖；后台模式从最后一次 `mouse_move` / 点击 / 滚动的位置开始。终点要求 `full` tier。
 - `scroll`：必需 `coordinate`、`scroll_direction`（`up` / `down` / `left` / `right`）、`scroll_amount`（整数 0–100，即滚动刻度数）。
@@ -166,6 +167,8 @@ Windows 特例：桌面窗口归属 `explorer.exe`（显示名可能是「Window
 | --- | --- | --- | --- |
 | `text` | `string` | 是 | 要输入的文本 |
 | `encoding` | `"auto"` \| `"utf16"` \| `"mbcs"` | 否 | 仅后台模式：`WM_CHAR` 的编码。`auto`（默认）按窗口类探测；`utf16` 强制 UTF-16 码点；`mbcs` 强制 ANSI 代码页字节流。同一应用的不同控件可能不一致，按目标控件按次选择。优先级：本参数 > `COMPUTER_USE_TEXT_ENCODING` > `auto`；前台模式忽略 |
+| `via_uia` | `boolean` | 否 | 仅后台模式：改用 UI Automation 的 `ValuePattern.SetValue` 设置控件值，用于 WPF/XAML 等不消费 `WM_CHAR` 的应用；需同时给 `coordinate`，且 runtime venv 需安装可选依赖 `comtypes`。**整段替换**控件值，不是光标处输入 |
+| `coordinate` | `[x, y]` | 否 | 配合 `via_uia`：目标控件在最近一次窗口截图中的位置 |
 
 - 输入到当前获得键盘焦点的位置（不指定目标应用）。后台模式投递到目标窗口内当前获焦的控件。
 - 支持换行（`\n` → Enter、`\t` → Tab）与任意 Unicode（中文、全角标点均正常），不经过 IME，与键盘布局无关。
@@ -199,8 +202,11 @@ Windows 特例：桌面窗口归属 `explorer.exe`（显示名可能是「Window
 | 参数 | 类型 | 必需 | 说明 |
 | --- | --- | --- | --- |
 | `app` | `string` | 是 | 应用显示名或 bundle id |
+| `window_title` | `string` | 否 | 仅后台模式：窗口标题的大小写不敏感子串，用于同一应用多窗口时精确选择（多个记事本 / 资源管理器窗口）。取 z-order 最上且匹配的窗口；省略则取该应用最上窗口。前台模式忽略 |
 
 把应用带到前台，未运行则启动。目标应用必须已在会话白名单中（先 `request_access`）。
+
+后台模式下该工具变为「选定目标窗口」：不启动、不抢焦点；`window_title` 的选择会随会话保存，后续截图与输入都发往该窗口。窗口标题在应用运行中可能变化（如记事本的未保存标记），子串通常仍能匹配；若匹配失败会明确报错，重新 `open_application` 即可。
 
 返回文本按实际结果区分，不再一律说 `Opened`：
 

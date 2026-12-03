@@ -325,11 +325,18 @@ class TestBackgroundMode(unittest.TestCase):
             wh.resolve_target_window(r"c:\definitely\not\running\nope.exe")
         self.assertIn("no visible window", str(ctx.exception))
 
+    def test_window_title_filter_is_optional_case_insensitive_substring(self):
+        self.assertTrue(wh._window_title_matches("CU BG WinForms", None))
+        self.assertTrue(wh._window_title_matches("CU BG WinForms", ""))
+        self.assertTrue(wh._window_title_matches("CU BG WinForms", "winforms"))
+        self.assertTrue(wh._window_title_matches("CU BG WinForms", "  BG  "))
+        self.assertFalse(wh._window_title_matches("CU BG WinForms", "wpf"))
+
     def test_window_key_rejects_empty_sequence(self):
         # "++" / "" used to reach `parts[-1]` and surface as an opaque
         # IndexError; it must be a clear ValueError instead.
         orig = (wh.resolve_target_window, wh._ensure_input_can_reach_window, wh._keyboard_target_window)
-        wh.resolve_target_window = lambda bundle_id: {"hwnd": 0x1}
+        wh.resolve_target_window = lambda bundle_id, *_: {"hwnd": 0x1}
         wh._ensure_input_can_reach_window = lambda hwnd: None
         wh._keyboard_target_window = lambda root: 0x1
         try:
@@ -350,7 +357,7 @@ class TestBackgroundMode(unittest.TestCase):
             wh._point_for_child,
             wh._post_message,
         )
-        wh.resolve_target_window = lambda bundle_id: {"hwnd": 0x1}
+        wh.resolve_target_window = lambda bundle_id, *_: {"hwnd": 0x1}
         wh._ensure_input_can_reach_window = lambda hwnd: None
         wh._deepest_client_window = lambda root, x, y: 0x1
         wh._point_for_child = lambda root, child, x, y: ((y & 0xFFFF) << 16) | (x & 0xFFFF)
@@ -546,7 +553,7 @@ class TestWindowScrollLparam(unittest.TestCase):
         ) = self._orig
 
     def test_wheel_lparam_is_screen_coords(self):
-        wh.resolve_target_window = lambda bundle_id: {"hwnd": 0x1}
+        wh.resolve_target_window = lambda bundle_id, *_: {"hwnd": 0x1}
         wh._ensure_input_can_reach_window = lambda hwnd: None
         wh._deepest_client_window = lambda root, x, y: 0x1
         wh._client_point_to_screen = lambda hwnd, cx, cy: (cx + 381, cy + 120)
@@ -586,7 +593,7 @@ class TestWindowTypeEncoding(unittest.TestCase):
         ) = self._orig
 
     def _stub(self, unicode_window):
-        wh.resolve_target_window = lambda bundle_id: {"hwnd": 0x1}
+        wh.resolve_target_window = lambda bundle_id, *_: {"hwnd": 0x1}
         wh._ensure_input_can_reach_window = lambda hwnd: None
         wh._keyboard_target_window = lambda root: 0x1
         wh._post_message = lambda hwnd, msg, wparam, lparam: self.posted.append((msg, wparam, lparam))

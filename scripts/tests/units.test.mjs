@@ -411,6 +411,18 @@ test("background mode switches the coordinate story and the gate text", () => {
   const byName = Object.fromEntries(bgTools.map((tool) => [tool.name, tool]));
   assert.match(byName.screenshot.description, /target window/);
   assert.match(byName.open_application.description, /Select the target window/);
+  const windowTitleParam = byName.open_application.inputSchema.properties.window_title;
+  assert.ok(windowTitleParam, "open_application exposes window_title");
+  assert.match(windowTitleParam.description, /substring/);
+  assert.ok(
+    byName.left_click.inputSchema.properties.via_uia,
+    "left_click exposes the explicit UI Automation channel",
+  );
+  assert.ok(
+    byName.type.inputSchema.properties.via_uia &&
+      byName.type.inputSchema.properties.coordinate,
+    "type exposes via_uia + coordinate",
+  );
   assert.match(byName.left_click.description, /target window must be selected/);
   assert.doesNotMatch(byName.left_click.description, /frontmost application/);
   assert.match(byName.switch_display.description, /Not available in background mode/);

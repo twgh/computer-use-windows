@@ -124,7 +124,7 @@ Python 侧无需手动准备，首次调用工具时自动自举。
 | `request_access` | `apps[]`, `reason` | `clipboardRead`, `clipboardWrite`, `systemKeyCombos` | 申请会话白名单；其他工具的前置 |
 | `screenshot` | — | `save_to_disk` | 截取当前目标显示器 |
 | `zoom` | `region[x0,y0,x1,y1]` | `save_to_disk` | 对上一张全屏截图的局部高清放大，只读 |
-| `left_click` | `coordinate[x,y]` | `text`(修饰键) | 左键单击 |
+| `left_click` | `coordinate[x,y]` | `text`(修饰键)、`via_uia`（后台 WPF） | 左键单击 |
 | `double_click` | `coordinate` | `text` | 左键双击 |
 | `triple_click` | `coordinate` | `text` | 左键三击 |
 | `right_click` | `coordinate` | `text` | 右键（需 full tier） |
@@ -132,14 +132,14 @@ Python 侧无需手动准备，首次调用工具时自动自举。
 | `left_click_drag` | `coordinate`(终点) | `start_coordinate` | 拖拽；省略起点则从当前光标拖 |
 | `mouse_move` | `coordinate` | — | 移动光标，可触发 hover |
 | `scroll` | `coordinate`, `scroll_direction`, `scroll_amount` | — | 方向 up/down/left/right，刻度 0–100 |
-| `type` | `text` | `encoding`（后台模式：`auto`/`utf16`/`mbcs`） | 向当前焦点输入文本，支持换行与中文 |
+| `type` | `text` | `encoding`（后台模式：`auto`/`utf16`/`mbcs`）、`via_uia`+`coordinate`（后台 WPF） | 向当前焦点输入文本，支持换行与中文 |
 | `key` | `text` | `repeat`(1–100) | 按键或组合键，如 `ctrl+c`、`ctrl+shift+s` |
 | `hold_key` | `text`, `duration` | — | 按住组合键，秒（0–100） |
 | `left_mouse_down` | — | — | 按下左键并保持 |
 | `left_mouse_up` | — | — | 释放左键 |
 | `wait` | `duration` | — | 等待，秒（0–100） |
 | `cursor_position` | — | — | 读取光标位置 |
-| `open_application` | `app` | — | 启动或把应用带到前台；须已在白名单 |
+| `open_application` | `app` | `window_title`（后台模式：按标题子串选窗口） | 启动或把应用带到前台；须已在白名单 |
 | `switch_display` | `display` | — | 切换截图目标显示器，或传 `auto` 复位 |
 | `list_granted_applications` | — | — | 查看白名单、授权 flag 与当前坐标模式 |
 | `set_background_mode` | `background` | — | 运行时切换前后台模式（`true` 后台 / `false` 前台），下一次调用生效；不获取桌面锁 |
@@ -215,13 +215,13 @@ Python 侧无需手动准备，首次调用工具时自动自举。
 工作流（与前台模式只差绑定一步）：
 
 1. `request_access` —— 同前台。
-2. `open_application` —— 在此模式下**变为「选定目标窗口」**：校验授权并解析该应用当前的可见窗口，不启动应用、不改变焦点；重复调用可切换目标。
+2. `open_application` —— 在此模式下**变为「选定目标窗口」**：校验授权并解析该应用当前的可见窗口，不启动应用、不改变焦点；重复调用可切换目标。同一应用开了多个窗口时，用可选参数 `window_title`（标题子串）指定，否则取最上层的窗口。
 3. `screenshot` —— 抓目标窗口客户区，坐标 = 该窗口图像像素（`[COORD FRAME]` 提醒会相应切换为窗口语境）。
 4. 点击 / 输入 / 滚动 / 拖拽 —— 消息投递到窗口内坐标处的最深子控件；文本经 `WM_CHAR` 原生输入（中文可用，无需前台与 IME）。
 
 能力边界（遇到错误按此理解，不要盲目重试）：
 
-- **消息驱动的 UI 正常工作**（Win32、XCGUI / DirectUI 自绘窗口、WinForms 文本框与标准按钮（Click 实测正常）、WinUI3 记事本编辑区、Windows Terminal 的输入区）；但实测有两类边界：**WPF 应用整体不响应**投递的鼠标 / 文本消息（其输入系统不消费 `PostMessage`，伪造 `WM_ACTIVATE` / `WM_SETFOCUS` 也无效）；DirectX 渲染的游戏、以 `GetAsyncKeyState` 轮询输入的应用同样不响应。
+- **消息驱动的 UI 正常工作**（Win32、XCGUI / DirectUI 自绘窗口、WinForms 文本框与标准按钮（Click 实测正常）、WinUI3 记事本编辑区、Windows Terminal 的输入区）；但实测有两类边界：**WPF 应用整体不响应**投递的鼠标 / 文本消息（其输入系统不消费 `PostMessage`，伪造 `WM_ACTIVATE` / `WM_SETFOCUS` 也无效），此时改用显式 UI Automation 通道：`left_click` 传 `via_uia: true`（按控件默认动作 Invoke），`type` 传 `via_uia: true` + 控件 `coordinate`（`ValuePattern.SetValue`，**整段替换**该控件值）。UIA 通道是纯用户态 COM，需要 runtime venv 里安装可选依赖 `comtypes`（`pip install comtypes`），未安装时该参数会报错并提示。DirectX 渲染的游戏、以 `GetAsyncKeyState` 轮询输入的应用仍然无法后台驱动，只能用前台模式。
 - **hover 状态依赖真实光标的框架**（XCGUI 的状态引擎即此类），且点击会**路由给真实光标悬停的元素**：光标不在窗口客户区内时点击被应用整体忽略；光标悬停在某个交互控件上时，投递的点击会被该控件吞掉（哪怕 lParam 指向别的控件）。表现为"投递成功但 UI 毫无反应"——先把真实光标驻留到窗口内**无交互元素的空白区**（标题栏空白最佳，会短暂占用用户光标位置）再重试，或改用前台模式。不要向这类窗口投递 WM_ACTIVATE / WM_SETFOCUS：实测会破坏其后续投递点击。DPI 虚拟化窗口的坐标差异由 runtime 自动处理，模型侧无需做任何换算；文本编码默认按窗口类探测（UTF-16 码点 / ANSI 代码页字节流），但**同一应用内不同控件可能不一致**（实测 xcgui：对话框输入框吃 UTF-16 码点、表单页文本框吃 GBK 字节流）——此时用 `type` 的 `"encoding": "mbcs"|"utf16"` 按目标控件按次选择；全局默认可用 `COMPUTER_USE_TEXT_ENCODING=mbcs|utf16|auto`（MCP 配置 env，重启 server 生效）。
 - 窗口最小化时截图与输入不可用；runtime 会以 `SW_SHOWNOACTIVATE` 无焦点恢复窗口（不抢用户焦点），恢复失败则显式报错。
 - 目标应用以管理员运行而 runtime 不是时，UIPI 会静默丢弃投递消息 —— runtime 显式报错，需以管理员运行 runtime。

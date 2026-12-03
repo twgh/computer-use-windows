@@ -265,13 +265,14 @@ export function createCliExecutor(opts: {
     // travels through this layer — and none of these commands touch the
     // real cursor, keyboard or focus.
 
-    async resolveTargetWindow(bundleId: string) {
-      return callPythonHelper('resolve_target_window', { bundleId })
+    async resolveTargetWindow(bundleId: string, windowTitle?: string) {
+      return callPythonHelper('resolve_target_window', { bundleId, windowTitle })
     },
 
     async windowScreenshot(opts): Promise<WindowScreenshotResult> {
       const resolved = await callPythonHelper<TargetWindowInfo>('resolve_target_window', {
         bundleId: opts.bundleId,
+        windowTitle: opts.windowTitle,
       })
       // Target the CROP, not the whole client area. A zoom region is captured
       // at native client pixels; sizing it by the full-window budget upscaled
@@ -281,6 +282,7 @@ export function createCliExecutor(opts: {
       const [targetW, targetH] = screenshotTargetDims(regionW, regionH)
       return callPythonHelper('window_screenshot', {
         bundleId: opts.bundleId,
+        windowTitle: opts.windowTitle,
         region: opts.region
           ? { x: opts.region.x, y: opts.region.y, width: opts.region.w, height: opts.region.h }
           : undefined,
@@ -290,8 +292,24 @@ export function createCliExecutor(opts: {
       })
     },
 
-    async windowClick(bundleId, x, y, button, count, modifiers): Promise<void> {
-      await callPythonHelper('window_click', { bundleId, x, y, button, count, modifiers })
+    async windowClick(
+      bundleId,
+      x,
+      y,
+      button,
+      count,
+      modifiers,
+      windowTitle?: string,
+    ): Promise<void> {
+      await callPythonHelper('window_click', {
+        bundleId,
+        x,
+        y,
+        button,
+        count,
+        modifiers,
+        windowTitle,
+      })
       await sleep(MOVE_SETTLE_MS)
     },
 
@@ -299,6 +317,7 @@ export function createCliExecutor(opts: {
       bundleId: string,
       text: string,
       textEncoding?: 'auto' | 'utf16' | 'mbcs',
+      windowTitle?: string,
     ): Promise<void> {
       // No clipboard fast path here: ctrl+v is posted to the target window and
       // types whatever is in the SHARED clipboard, but the user is actively
@@ -310,37 +329,106 @@ export function createCliExecutor(opts: {
       // core (xcgui) — there UTF-16 code units arrive reinterpreted as DBCS
       // bytes and CJK turns to garbage. env is read per tool call there, not
       // here, so the precedence has ONE implementation.
-      await callPythonHelper('window_type', { bundleId, text, encoding: textEncoding ?? 'auto' })
+      await callPythonHelper('window_type', {
+        bundleId,
+        text,
+        encoding: textEncoding ?? 'auto',
+        windowTitle,
+      })
     },
 
-    async windowKey(bundleId: string, keySequence: string, repeat?: number): Promise<void> {
-      await callPythonHelper('window_key', { bundleId, keySequence, repeat: repeat ?? 1 })
+    async windowKey(
+      bundleId: string,
+      keySequence: string,
+      repeat?: number,
+      windowTitle?: string,
+    ): Promise<void> {
+      await callPythonHelper('window_key', {
+        bundleId,
+        keySequence,
+        repeat: repeat ?? 1,
+        windowTitle,
+      })
     },
 
-    async windowHoldKey(bundleId: string, keyNames: string[], durationMs: number): Promise<void> {
-      await callPythonHelper('window_hold_key', { bundleId, keyNames, durationMs })
+    async windowHoldKey(
+      bundleId: string,
+      keyNames: string[],
+      durationMs: number,
+      windowTitle?: string,
+    ): Promise<void> {
+      await callPythonHelper('window_hold_key', { bundleId, keyNames, durationMs, windowTitle })
     },
 
-    async windowScroll(bundleId: string, x: number, y: number, dx: number, dy: number): Promise<void> {
-      await callPythonHelper('window_scroll', { bundleId, x, y, deltaX: dx, deltaY: dy })
+    async windowScroll(
+      bundleId: string,
+      x: number,
+      y: number,
+      dx: number,
+      dy: number,
+      windowTitle?: string,
+    ): Promise<void> {
+      await callPythonHelper('window_scroll', {
+        bundleId,
+        x,
+        y,
+        deltaX: dx,
+        deltaY: dy,
+        windowTitle,
+      })
     },
 
-    async windowDrag(bundleId, from, to): Promise<void> {
-      await callPythonHelper('window_drag', { bundleId, from, to })
+    async windowDrag(bundleId, from, to, windowTitle?: string): Promise<void> {
+      await callPythonHelper('window_drag', { bundleId, from, to, windowTitle })
       await sleep(MOVE_SETTLE_MS)
     },
 
-    async windowMoveMouse(bundleId: string, x: number, y: number): Promise<void> {
-      await callPythonHelper('window_move', { bundleId, x, y })
+    async windowMoveMouse(
+      bundleId: string,
+      x: number,
+      y: number,
+      windowTitle?: string,
+    ): Promise<void> {
+      await callPythonHelper('window_move', { bundleId, x, y, windowTitle })
       await sleep(MOVE_SETTLE_MS)
     },
 
-    async windowMouseDown(bundleId: string, x?: number, y?: number): Promise<void> {
-      await callPythonHelper('window_mouse_down', { bundleId, x, y })
+    async windowMouseDown(
+      bundleId: string,
+      x?: number,
+      y?: number,
+      windowTitle?: string,
+    ): Promise<void> {
+      await callPythonHelper('window_mouse_down', { bundleId, x, y, windowTitle })
     },
 
-    async windowMouseUp(bundleId: string, x?: number, y?: number): Promise<void> {
-      await callPythonHelper('window_mouse_up', { bundleId, x, y })
+    async windowMouseUp(
+      bundleId: string,
+      x?: number,
+      y?: number,
+      windowTitle?: string,
+    ): Promise<void> {
+      await callPythonHelper('window_mouse_up', { bundleId, x, y, windowTitle })
+    },
+
+    async uiaInvoke(
+      bundleId: string,
+      x: number,
+      y: number,
+      windowTitle?: string,
+    ): Promise<void> {
+      await callPythonHelper('uia_invoke', { bundleId, x, y, windowTitle })
+      await sleep(MOVE_SETTLE_MS)
+    },
+
+    async uiaSetValue(
+      bundleId: string,
+      x: number,
+      y: number,
+      text: string,
+      windowTitle?: string,
+    ): Promise<void> {
+      await callPythonHelper('uia_set_value', { bundleId, x, y, text, windowTitle })
     },
   }
 }

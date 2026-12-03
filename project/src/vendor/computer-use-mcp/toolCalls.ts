@@ -2378,6 +2378,7 @@ async function handleScreenshot(
     }
     const shot = await adapter.executor.windowScreenshot({
       bundleId: target.bundleId,
+      windowTitle: target.windowTitle,
     });
     const saveNote = await saveToDiskNote(overrides, args, shot.base64, "screenshot");
     return {
@@ -2683,6 +2684,7 @@ async function handleZoom(
     const regionClient = zoomRegionToClient([x0, y0, x1, y1], last);
     const zoomed = await adapter.executor.windowScreenshot({
       bundleId: target.bundleId,
+      windowTitle: target.windowTitle,
       region: {
         x: regionClient.x,
         y: regionClient.y,
@@ -2852,6 +2854,25 @@ async function handleClickVariant(
   // helper walks to the deepest child under the point — the real cursor never
   // moves.
   if (subGates.backgroundWindow) {
+    // Explicit UI Automation channel: WPF/XAML controls ignore posted
+    // messages, but answer InvokePattern. Only the left single click maps to
+    // a "default action"; reject other variants instead of silently invoking.
+    if (args.via_uia === true) {
+      if (button !== "left" || count !== 1) {
+        return errorResult(
+          "via_uia is only available on left_click (a single default action).",
+          "bad_args",
+        );
+      }
+      await adapter.executor.uiaInvoke(
+        overrides.backgroundTarget!.bundleId,
+        x,
+        y,
+        overrides.backgroundTarget!.windowTitle,
+      );
+      overrides.onBackgroundMousePosChanged?.({ x, y });
+      return okText("Invoked the control through UI Automation.");
+    }
     await adapter.executor.windowClick(
       overrides.backgroundTarget!.bundleId,
       x,
@@ -2859,6 +2880,7 @@ async function handleClickVariant(
       button,
       count,
       modifiers,
+      overrides.backgroundTarget!.windowTitle,
     );
     // A foreground click parks the real cursor on the point; mirror that so a
     // following left_mouse_down lands where the model last pointed.
@@ -2920,10 +2942,44 @@ async function handleType(
   // fast path is deliberately unreachable here: posted ctrl+v types the
   // SHARED clipboard while the user is actively using it.
   if (subGates.backgroundWindow) {
+    // Explicit UIA channel for WPF/XAML inputs that ignore WM_CHAR. It needs
+    // a point (UIA has no cursor to type at) and REPLACES the field value —
+    // ValuePattern has no caret. Say so instead of pretending it types.
+    if (args.via_uia === true) {
+      const coord = extractCoordinate(args);
+      if (coord instanceof Error) {
+        return errorResult(
+          "type via_uia needs coordinate [x, y] of the target control, read off " +
+            "the screenshot — UI Automation cannot discover the field without a point.",
+          "bad_args",
+        );
+      }
+      const display = await displayForCoordFrame(adapter, overrides, subGates);
+      const point = scaleCoord(
+        coord[0],
+        coord[1],
+        overrides.coordinateMode,
+        display,
+        overrides.lastScreenshot,
+        adapter.logger,
+      );
+      await adapter.executor.uiaSetValue(
+        overrides.backgroundTarget!.bundleId,
+        point.x,
+        point.y,
+        text,
+        overrides.backgroundTarget!.windowTitle,
+      );
+      return okText(
+        `Set the control value through UI Automation (${text.length} character(s)). ` +
+          "UI Automation replaces the field's previous value; it does not type at a caret.",
+      );
+    }
     await adapter.executor.windowType(
       overrides.backgroundTarget!.bundleId,
       text,
       encoding,
+      overrides.backgroundTarget!.windowTitle,
     );
     return okText(`Typed ${text.length} character(s) into the target window.`);
   }
@@ -3039,7 +3095,12 @@ async function handleKey(
   if (gate) return gate;
 
   if (subGates.backgroundWindow) {
-    await adapter.executor.windowKey(overrides.backgroundTarget!.bundleId, keySequence, repeat);
+    await adapter.executor.windowKey(
+      overrides.backgroundTarget!.bundleId,
+      keySequence,
+      repeat,
+      overrides.backgroundTarget!.windowTitle,
+    );
     return okText("Key posted to the target window.");
   }
 
@@ -3108,7 +3169,14 @@ async function handleScroll(
   if (mouseButtonHeld) mouseMoved = true;
 
   if (subGates.backgroundWindow) {
-    await adapter.executor.windowScroll(overrides.backgroundTarget!.bundleId, x, y, dx, dy);
+    await adapter.executor.windowScroll(
+      overrides.backgroundTarget!.bundleId,
+      x,
+      y,
+      dx,
+      dy,
+      overrides.backgroundTarget!.windowTitle,
+    );
     overrides.onBackgroundMousePosChanged?.({ x, y });
     return okText("Scroll posted to the target window.");
   }
@@ -3217,6 +3285,7 @@ async function handleDrag(
       overrides.backgroundTarget!.bundleId,
       from ?? overrides.backgroundMousePos,
       to,
+      overrides.backgroundTarget!.windowTitle,
     );
     overrides.onBackgroundMousePosChanged?.({ x: to.x, y: to.y });
     return okText("Drag posted to the target window.");
@@ -3278,7 +3347,12 @@ async function handleMoveMouse(
   if (subGates.backgroundWindow) {
     // WM_MOUSEMOVE to the bound window (hover states). No cursor to move —
     // mouseButtonHeld never applies on this path.
-    await adapter.executor.windowMoveMouse(overrides.backgroundTarget!.bundleId, x, y);
+    await adapter.executor.windowMoveMouse(
+      overrides.backgroundTarget!.bundleId,
+      x,
+      y,
+      overrides.backgroundTarget!.windowTitle,
+    );
     overrides.onBackgroundMousePosChanged?.({ x, y });
     return okText("Moved (posted to the target window).");
   }
@@ -3377,14 +3451,23 @@ async function handleOpenApplication(
       );
     }
     const grant = resolution.grant;
-    const info = await adapter.executor.resolveTargetWindow(grant.bundleId);
+    const rawWindowTitle = args.window_title;
+    if (rawWindowTitle !== undefined && typeof rawWindowTitle !== "string") {
+      return errorResult('"window_title" must be a string.', "bad_args");
+    }
+    const windowTitle =
+      typeof rawWindowTitle === "string" ? rawWindowTitle.trim() || undefined : undefined;
+    const info = await adapter.executor.resolveTargetWindow(grant.bundleId, windowTitle);
     overrides.onBackgroundTargetSelected?.({
       bundleId: grant.bundleId,
       displayName: grant.displayName,
+      windowTitle,
     });
     return okText(
       `Target window selected: "${info.title || grant.displayName}" ` +
-        `(client ${info.clientWidth}x${info.clientHeight}). Background mode is ` +
+        `(client ${info.clientWidth}x${info.clientHeight})` +
+        (windowTitle ? `, matched title filter "${windowTitle}"` : "") +
+        `. Background mode is ` +
         `active: screenshots capture this window and input is posted to it; ` +
         `the user keeps the mouse and keyboard. Take a screenshot to see it.`,
     );
@@ -3818,6 +3901,7 @@ async function handleHoldKey(
       overrides.backgroundTarget!.bundleId,
       keyNames,
       duration * 1000,
+      overrides.backgroundTarget!.windowTitle,
     );
     return okText("Key held (posted to the target window).");
   }
@@ -3860,6 +3944,7 @@ async function handleLeftMouseDown(
       overrides.backgroundTarget!.bundleId,
       pos?.x,
       pos?.y,
+      overrides.backgroundTarget!.windowTitle,
     );
     return okText("Mouse button posted down to the target window.");
   }
@@ -3918,6 +4003,7 @@ async function handleLeftMouseUp(
       overrides.backgroundTarget!.bundleId,
       pos?.x,
       pos?.y,
+      overrides.backgroundTarget!.windowTitle,
     );
     return okText("Mouse button posted up to the target window.");
   }

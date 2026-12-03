@@ -21,7 +21,7 @@ type State = {
   displayResolvedForApps?: string
   lastScreenshotDims?: ScreenshotDims
   /** Background-window mode's bound app; undefined in foreground mode. */
-  backgroundTarget?: { bundleId: string; displayName: string }
+  backgroundTarget?: { bundleId: string; displayName: string; windowTitle?: string }
   /** Last pointer position posted to the bound window (client px). */
   backgroundMousePos?: { x: number; y: number }
 }

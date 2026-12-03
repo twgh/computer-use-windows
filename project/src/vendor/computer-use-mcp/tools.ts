@@ -301,12 +301,21 @@ export function buildComputerUseTools(
 
     {
       name: "left_click",
-      description: `Left-click at the given coordinates. ${inputGateDesc}`,
+      description:
+        `Left-click at the given coordinates. ${inputGateDesc}` +
+        (backgroundWindow
+          ? " Set `via_uia: true` for WPF/XAML controls that ignore posted messages: the control's default action is invoked through UI Automation (requires the optional `comtypes` package in the runtime venv)."
+          : ""),
       inputSchema: {
         type: "object" as const,
         properties: {
           coordinate: coordinateTuple,
           text: clickModifierText,
+          via_uia: {
+            type: "boolean",
+            description:
+              "Background mode only: invoke the control through UI Automation instead of posting a mouse message. Use for WPF/XAML apps that ignore posted input. Requires `comtypes` in the runtime venv; only left single clicks map to a default action.",
+          },
         },
         required: ["coordinate"],
       },
@@ -366,7 +375,11 @@ export function buildComputerUseTools(
 
     {
       name: "type",
-      description: `Type text into whatever currently has keyboard focus. ${inputGateDesc} Newlines are supported. For keyboard shortcuts use \`key\` instead.`,
+      description:
+        `Type text into whatever currently has keyboard focus. ${inputGateDesc} Newlines are supported. For keyboard shortcuts use \`key\` instead.` +
+        (backgroundWindow
+          ? " For WPF/XAML inputs that ignore WM_CHAR, pass `via_uia: true` plus the control's `coordinate`: UI Automation then REPLACES that control's value (no caret, not typing)."
+          : ""),
       inputSchema: {
         type: "object" as const,
         properties: {
@@ -376,6 +389,19 @@ export function buildComputerUseTools(
             enum: ["auto", "utf16", "mbcs"],
             description:
               'Background mode only: how WM_CHAR carries the text. "auto" (default) probes the window class; "utf16" posts UTF-16 code units; "mbcs" posts ANSI-codepage bytes. Self-drawn frameworks (e.g. XCGUI) may differ per control — the same app can have one edit that consumes UTF-16 units and another that reinterprets them as DBCS bytes (CJK turns to garbage); probe with ASCII first, then pick per target control. Foreground input ignores this.',
+          },
+          via_uia: {
+            type: "boolean",
+            description:
+              "Background mode only: set the control's value through UI Automation instead of posting WM_CHAR. Requires `coordinate` and the optional `comtypes` package. This REPLACES the field's previous value (ValuePattern has no caret).",
+          },
+          coordinate: {
+            type: "array",
+            items: { type: "number" },
+            minItems: 2,
+            maxItems: 2,
+            description:
+              "Required with via_uia: [x, y] of the target control, read off the last window screenshot. UI Automation replaces that control's value.",
           },
         },
         required: ["text"],
@@ -464,7 +490,7 @@ export function buildComputerUseTools(
     {
       name: "open_application",
       description: backgroundWindow
-        ? "Select the target window of an already-granted application for background mode. Nothing is launched and no focus changes — subsequent screenshots capture this window and input is posted to it. Re-call it to switch targets."
+        ? "Select the target window of an already-granted application for background mode. Nothing is launched and no focus changes — subsequent screenshots capture this window and input is posted to it. Re-call it to switch targets; use `window_title` when the app has several windows."
         : "Bring an application to the front, launching it if necessary. The target application must already be in the session allowlist — call request_access first.",
       inputSchema: {
         type: "object" as const,
@@ -473,6 +499,11 @@ export function buildComputerUseTools(
             type: "string",
             description:
               "Display name (e.g. \"Slack\") or bundle identifier (e.g. \"com.tinyspeck.slackmacgap\").",
+          },
+          window_title: {
+            type: "string",
+            description:
+              "Background mode only: case-insensitive substring of the target window's title, for apps with several windows (two notepads, several Explorer windows). The topmost matching window is selected; omit to take the topmost window of the app. Ignored in foreground mode.",
           },
         },
         required: ["app"],

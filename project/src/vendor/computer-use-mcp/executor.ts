@@ -38,6 +38,8 @@ export interface FrontmostApp {
 export interface TargetWindowInfo {
   bundleId: string
   title: string
+  /** Title substring the caller used to pick this window (echoed back). */
+  windowTitle?: string | null
   pid: number
   elevated: boolean
   selfElevated: boolean
@@ -152,11 +154,14 @@ export interface ComputerExecutor {
   // hwnd caching — the app under test gets rebuilt and relaunched, so hwnds
   // churn by design).
 
-  /** Current best window of the app. Throws when none is visible. */
-  resolveTargetWindow(bundleId: string): Promise<TargetWindowInfo>
+  /** Current best window of the app. Throws when none is visible.
+   *  `windowTitle` is an optional case-insensitive substring filter, so an app
+   *  with several windows can be bound to a specific one. */
+  resolveTargetWindow(bundleId: string, windowTitle?: string): Promise<TargetWindowInfo>
   /** Client-area capture; `region` (client px) crops before budget resize. */
   windowScreenshot(opts: {
     bundleId: string
+    windowTitle?: string
     region?: { x: number; y: number; w: number; h: number }
     targetWidth?: number
     targetHeight?: number
@@ -169,21 +174,50 @@ export interface ComputerExecutor {
     button: 'left' | 'right' | 'middle',
     count: 1 | 2 | 3,
     modifiers?: string[],
+    windowTitle?: string,
   ): Promise<void>
   windowType(
     bundleId: string,
     text: string,
     textEncoding?: 'auto' | 'utf16' | 'mbcs',
+    windowTitle?: string,
   ): Promise<void>
-  windowKey(bundleId: string, keySequence: string, repeat?: number): Promise<void>
-  windowHoldKey(bundleId: string, keyNames: string[], durationMs: number): Promise<void>
-  windowScroll(bundleId: string, x: number, y: number, deltaX: number, deltaY: number): Promise<void>
+  windowKey(bundleId: string, keySequence: string, repeat?: number, windowTitle?: string): Promise<void>
+  windowHoldKey(
+    bundleId: string,
+    keyNames: string[],
+    durationMs: number,
+    windowTitle?: string,
+  ): Promise<void>
+  windowScroll(
+    bundleId: string,
+    x: number,
+    y: number,
+    deltaX: number,
+    deltaY: number,
+    windowTitle?: string,
+  ): Promise<void>
   windowDrag(
     bundleId: string,
     from: { x: number; y: number } | undefined,
     to: { x: number; y: number },
+    windowTitle?: string,
   ): Promise<void>
-  windowMoveMouse(bundleId: string, x: number, y: number): Promise<void>
-  windowMouseDown(bundleId: string, x?: number, y?: number): Promise<void>
-  windowMouseUp(bundleId: string, x?: number, y?: number): Promise<void>
+  windowMoveMouse(bundleId: string, x: number, y: number, windowTitle?: string): Promise<void>
+  windowMouseDown(bundleId: string, x?: number, y?: number, windowTitle?: string): Promise<void>
+  windowMouseUp(bundleId: string, x?: number, y?: number, windowTitle?: string): Promise<void>
+  /** Explicit UI Automation channel: invoke the control at CLIENT px (x, y).
+   *  Pure user-mode COM; needed for WPF/XAML apps that ignore posted messages.
+   *  Throws when the optional `comtypes` package is missing or the control
+   *  exposes no Invoke/DoDefaultAction pattern. */
+  uiaInvoke(bundleId: string, x: number, y: number, windowTitle?: string): Promise<void>
+  /** Explicit UIA channel: REPLACE the value of the control at CLIENT px
+   *  (x, y). ValuePattern has no caret, so this is not "type at cursor". */
+  uiaSetValue(
+    bundleId: string,
+    x: number,
+    y: number,
+    text: string,
+    windowTitle?: string,
+  ): Promise<void>
 }

@@ -369,9 +369,13 @@ export interface ComputerUseSessionContext {
    * "select the target window" in background mode), cleared with `undefined`.
    * Read fresh per call by `bindSessionContext` into the overrides.
    */
-  getBackgroundTarget?(): { bundleId: string; displayName: string } | undefined;
+  getBackgroundTarget?():
+    | { bundleId: string; displayName: string; windowTitle?: string }
+    | undefined;
   /** Write-through for the background target selection. */
-  onBackgroundTargetSelected?(target: { bundleId: string; displayName: string } | undefined): void;
+  onBackgroundTargetSelected?(
+    target: { bundleId: string; displayName: string; windowTitle?: string } | undefined,
+  ): void;
   /** Runtime toggle for background mode (the `set_background_mode` tool).
    *  `COMPUTER_USE_BACKGROUND` is only the startup default. */
   setBackgroundMode?(enabled: boolean): void;
@@ -445,11 +449,13 @@ export interface ComputerUseOverrides {
    * action and screenshot then routes to that app's window instead of the
    * foreground. Read fresh per call from the session context.
    */
-  backgroundTarget?: { bundleId: string; displayName: string };
+  backgroundTarget?: { bundleId: string; displayName: string; windowTitle?: string };
 
   /** Write-through for the background target selection (sibling of
    *  onResolvedDisplayUpdated). Undefined → the selection cannot persist. */
-  onBackgroundTargetSelected?: (target: { bundleId: string; displayName: string } | undefined) => void;
+  onBackgroundTargetSelected?: (
+    target: { bundleId: string; displayName: string; windowTitle?: string } | undefined,
+  ) => void;
 
   /** Runtime toggle wired to the host's background-mode state. Undefined →
    *  `set_background_mode` reports the feature as unavailable. */

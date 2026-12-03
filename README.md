@@ -69,7 +69,7 @@
 - 实操链路：窗口激活、`left_click` 点击落点（150% DPI 缩放下坐标换算正确）、键盘组合键、Unicode 文本输入（空格/中文/全角标点完整）
 - UAC / 管理员窗口：提权窗口可正确识别、截图与窗口管理正常；非提权 runtime 注入的输入被 Windows UIPI 拦截，helper 会显式报错并提示以管理员运行 runtime
 - 混合 DPI 场景，多屏不同缩放验证通过
-- 后台模式（`COMPUTER_USE_BACKGROUND=1`）实测矩阵：WinUI3 记事本（点击编辑区 + 中文输入，完整 MCP 链路）、WinForms 文本框与标准按钮（点击/Click + 中文输入）、Windows Terminal（命令输入并执行）通过；WPF 整体不响应投递消息（伪造 `WM_ACTIVATE` / `WM_SETFOCUS` 无效）—— 已写入 `SKILL.md` 能力边界。DPI 虚拟化窗口（系统 DPI 100% + 显示器 150%）的截图黑边与坐标双重缩放问题已修复：`_msg_scale` 改用显示器有效缩放，`PrintWindow` 逻辑尺寸内容自动拉伸到物理客户区
+- 后台模式（`COMPUTER_USE_BACKGROUND=1`）实测矩阵：WinUI3 记事本（点击编辑区 + 中文输入，完整 MCP 链路）、WinForms 文本框与标准按钮（点击/Click + 中文输入）、Windows Terminal（命令输入并执行）通过；WPF 不消费投递消息（伪造 `WM_ACTIVATE` / `WM_SETFOCUS` 无效），但 `left_click/type` 的 `via_uia` 显式 UI Automation 通道实测可用（InvokePattern 触发按钮 Click、ValuePattern.SetValue 写入中文，且目标窗口被遮挡时仍按窗口自己的 UIA 树命中）—— 需可选依赖 `comtypes`，已写入 `SKILL.md` 能力边界。DPI 虚拟化窗口（系统 DPI 100% + 显示器 150%）的截图黑边与坐标双重缩放问题已修复：`_msg_scale` 改用显示器有效缩放，`PrintWindow` 逻辑尺寸内容自动拉伸到物理客户区
 
 ## 测试与发布前检查
 
