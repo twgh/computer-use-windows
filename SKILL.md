@@ -28,7 +28,7 @@ tags:
 2. 确定本 skill 的安装目录：客户端加载本文件时给出的路径；不确定就用文件搜索定位 `project/dist/cli.js`。把片段里的 `<SKILL_DIR>` 换成该目录的**绝对路径**，用正斜杠书写。
 3. 找到当前客户端的 MCP 配置位置，把 `computer-use-windows` 这一项**合并**进去 —— 先读现有配置，保留已有的其它 server，只新增或更新这一项，不要整份覆盖。常见落点：
    - CodeBuddy IDE：设置 → MCP 标签页 → Add MCP，编辑其中的 JSON 配置。
-   - CodeBuddy Code / CLI：`~/.codebuddy/.mcp.json`（Windows 为 `%USERPROFILE%\.codebuddy\.mcp.json`）。
+   - CodeBuddy Code / CLI：`%USERPROFILE%\.codebuddy\mcp.json`。
    - 其它支持 MCP 的客户端：该客户端用户级或项目级的 MCP 配置文件（字段名通常为 `mcpServers`），具体路径以其文档为准。
 4. 写入前把「要改哪个文件、加了什么」告诉用户，并按客户端的权限流程取得确认。写入后**重新做一次上面的自检**，确认工具出现再开始工作流；自检仍失败时按客户端的同步机制处理，**不要在同一回合里反复重试调用**：
    - **热更新客户端（如 Qoder Desktop）**：配置写入后 App 会立即 reconcile 并拉起 server（此时 App 层已能查到 `ready` 状态和完整工具清单），但**会话内的工具目录要到下一条用户消息开启的回合才同步推送**；同一回合内的多次模型请求不会刷新它。因此注册后自检失败时，结束本回合、请用户发一条后续消息（内容不限），新目录会随它到达，再自检即可，**无需重启客户端或手动重载**。
@@ -58,7 +58,7 @@ node <skill目录>/project/dist/cli.js call open_application --app Notepad
 
 - 只开放这 5 个工具，白名单硬编码在入口层；点击 / 键盘 / 滚动 / 批处理等输入类工具直接拒绝。**这是排障逃生舱，不是 MCP 的等价替代**，不要用它执行日常操作工作流。
 - 截图必须 `--save-to-disk`：stdout 是单行 JSON 信封（text 块 + 末尾 `[COORD FRAME]`），不含图像数据；只有落盘的 JPG 绝对路径能交给用户或可读图的客户端打开。
-- `cursor_position` 无截图锚点时返回逻辑点（不是截图像素）；授权跨进程保存在 `~/.computer-use-windows/grants.json`（默认 30 分钟过期），每次调用都是独立进程，桌面锁在进程结束时归还。
+- `cursor_position` 无截图锚点时返回逻辑点（不是截图像素）；授权跨进程保存在 `%USERPROFILE%/.computer-use-windows/grants.json`（默认 30 分钟过期），每次调用都是独立进程，桌面锁在进程结束时归还。
 - 完整参数、行为差异与环境变量见 `references/runtime.md`「CLI 子命令」。
 
 ## 零、坐标：全程只有一条规则
