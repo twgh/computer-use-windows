@@ -1,4 +1,4 @@
-# Windows 电脑使用 Skill 1.0.0
+# Windows 电脑使用 Skill 1.1.0
 
 ## 安装方式
 
@@ -223,6 +223,16 @@ Windows 不像 macOS 那样需要 Accessibility / Screen Recording 授权弹窗�
 - 截图分辨率由消费方模型的输入预算决定（长边 1568px，且 `ceil(w/28)×ceil(h/28) ≤ 1568`）。2560x1600 的屏实际得到 1389x868，因此小字号文本要配合 `zoom` 阅读。可用 `COMPUTER_USE_IMAGE_MAX_PX` / `COMPUTER_USE_IMAGE_MAX_TOKENS` 调整，但请先读 [0.4.0：图像预算可配置](#0.4.0：图像预算可配置) 一节的前提说明。**这些数字是运行者侧实现细节，不是给模型的换算依据**：模型只把截图图像上读到的像素原样传回，server 完成映射，每个工具结果都会用 `[COORD FRAME]` 提醒这一点。截图默认保持干净（适合 UI 开发 / 视觉审查）；需要精确定位时可设 `COMPUTER_USE_COORD_GRID=1` 叠加淡坐标网格，标签数字就是该传的图像像素坐标。
 
 ## 更新日志
+
+### 1.1.0：后台模式补齐多窗口与 UIA 通道，修掉坐标与编码偏差
+
+- **多窗口绑定**。`open_application` 新增 `window_title`（大小写不敏感子串，取 z-order 最上且匹配的窗口，选择随会话保存）；新增只读工具 `list_windows`（列出已授权应用的窗口，含最小化窗口，返回 title / bounds，用来取到准确的标题子串）。工具总数 26 → 27。
+- **WPF / XAML 的 UIA 通道**。`left_click` 支持 `via_uia` + `uia_action`（`default` / `invoke` / `select` / `expand` / `collapse` / `toggle`），`type` 支持 `via_uia`（`ValuePattern.SetValue`，`append` 为追加），helper 侧对应新增 `uia_invoke` / `uia_set_value`；可选依赖 `comtypes`，未装时参数报错并提示。纯用户态 COM，遮挡免疫。
+- **文本编码可控**。`type` 新增 `encoding`（`auto` / `utf16` / `mbcs`），优先级为本参数 > `COMPUTER_USE_TEXT_ENCODING` > `auto`（`auto` 按 `IsWindowUnicode` 探测）；后台 `WM_CHAR` 中文免 IME 不变。
+- **DPI 虚拟化窗口的坐标修正**。PrintWindow 对这类窗口只按逻辑尺寸画到物理位图左上角并留黑边，runtime 现在把内容拉伸到整个物理客户区，图像像素与消息坐标重新同帧 —— 修掉点击落点被二次换算的系统性偏移；混合 DPI 同一套逻辑。
+- **后台模式的状态与超时**。`set_background_mode` 切换后工具描述与 `[COORD FRAME]` 文案随 `tools/list` 重建；后台指针位置在 `left_click_drag` / `left_mouse_down` / `left_mouse_up` / `cursor_position` 之间保持一致（未移动过时落客户区中心，`cursor_position` 返回用户真实光标仅供观察）；Python helper 增加超时（UIA 命令 10s、其余 30s），目标应用卡死时返回明确错误而不是无限等待。
+- **应用名解析接受 exe 名与路径**。`request_access` 与 `open_application` 现在认得 `demo.exe`、`demo`、`D:\tools\demo.exe`，即使 FileDescription 显示名是 `xui demo`；多个候选命中时报 `bad_args` 并列出候选，不再静默挑一个。
+- **文档修正**。WinForms 按钮的后台实测结论；`~` 一律写作 `%USERPROFILE%`；以及本版按当天构建的 `demo.exe` 复测改写 XCGUI 结论 —— 点击与输入按 `lParam` 命中、与真实光标/遮挡/焦点无关（删掉「光标在客户区外点击被忽略」「悬停控件吞掉点击」「投 `WM_ACTIVATE` 破坏后续点击」三条旧说法），滚轮才是按真实光标建立的 hover 元素派发（光标不在客户区或被遮挡时 `scroll` 返回成功但画面不动），原生 Edit 载体默认 `auto`（UTF-16）即可，只有自绘 Edit 类控件才需要 `mbcs`。这些结论都标注为 XCGUI 实测，不再写成平台保证。
 
 ### 1.0.0：新增后台键鼠与窗口截图模式
 
