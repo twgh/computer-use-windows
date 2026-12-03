@@ -117,14 +117,14 @@ Python 侧无需手动准备，首次调用工具时自动自举。
 
 ## 四、工具速查
 
-26 个工具（`teach_*` 系列在当前 CLI host 下不注册）。
+27 个工具（`teach_*` 系列在当前 CLI host 下不注册）。
 
 | 工具 | 必需参数 | 可选参数 | 说明 |
 | --- | --- | --- | --- |
 | `request_access` | `apps[]`, `reason` | `clipboardRead`, `clipboardWrite`, `systemKeyCombos` | 申请会话白名单；其他工具的前置 |
 | `screenshot` | — | `save_to_disk` | 截取当前目标显示器 |
 | `zoom` | `region[x0,y0,x1,y1]` | `save_to_disk` | 对上一张全屏截图的局部高清放大，只读 |
-| `left_click` | `coordinate[x,y]` | `text`(修饰键)、`via_uia`（后台 WPF） | 左键单击 |
+| `left_click` | `coordinate[x,y]` | `text`(修饰键)、`via_uia`+`uia_action`（后台 WPF） | 左键单击 |
 | `double_click` | `coordinate` | `text` | 左键双击 |
 | `triple_click` | `coordinate` | `text` | 左键三击 |
 | `right_click` | `coordinate` | `text` | 右键（需 full tier） |
@@ -132,7 +132,7 @@ Python 侧无需手动准备，首次调用工具时自动自举。
 | `left_click_drag` | `coordinate`(终点) | `start_coordinate` | 拖拽；省略起点则从当前光标拖 |
 | `mouse_move` | `coordinate` | — | 移动光标，可触发 hover |
 | `scroll` | `coordinate`, `scroll_direction`, `scroll_amount` | — | 方向 up/down/left/right，刻度 0–100 |
-| `type` | `text` | `encoding`（后台模式：`auto`/`utf16`/`mbcs`）、`via_uia`+`coordinate`（后台 WPF） | 向当前焦点输入文本，支持换行与中文 |
+| `type` | `text` | `encoding`（后台模式：`auto`/`utf16`/`mbcs`）、`via_uia`+`coordinate`+`append`（后台 WPF） | 向当前焦点输入文本，支持换行与中文 |
 | `key` | `text` | `repeat`(1–100) | 按键或组合键，如 `ctrl+c`、`ctrl+shift+s` |
 | `hold_key` | `text`, `duration` | — | 按住组合键，秒（0–100） |
 | `left_mouse_down` | — | — | 按下左键并保持 |
@@ -142,6 +142,7 @@ Python 侧无需手动准备，首次调用工具时自动自举。
 | `open_application` | `app` | `window_title`（后台模式：按标题子串选窗口） | 启动或把应用带到前台；须已在白名单 |
 | `switch_display` | `display` | — | 切换截图目标显示器，或传 `auto` 复位 |
 | `list_granted_applications` | — | — | 查看白名单、授权 flag 与当前坐标模式 |
+| `list_windows` | — | `app`（省略则列出全部已授权应用） | 只读列出可见窗口（含最小化），用于挑选 `open_application` 的 `window_title` |
 | `set_background_mode` | `background` | — | 运行时切换前后台模式（`true` 后台 / `false` 前台），下一次调用生效；不获取桌面锁 |
 | `release_lock` | — | — | 任务结束时释放桌面会话锁，让并发的另一个 agent 会话接管；未持锁时幂等成功 |
 | `read_clipboard` | — | — | 需 `clipboardRead` |
@@ -235,6 +236,6 @@ Python 侧无需手动准备，首次调用工具时自动自举。
 
 ## 十、参考文件
 
-- `references/tools.md` —— 26 个 MCP 工具的完整参数与返回结构、`computer_batch` 动作 schema、错误码表。
+- `references/tools.md` —— 27 个 MCP 工具的完整参数与返回结构、`computer_batch` 动作 schema、错误码表。
 - `references/runtime.md` —— 全部环境变量、CLI 只读子命令、Python helper 子命令、venv 自举机制、目录结构与数据落点。
 - `references/troubleshooting.md` —— 构建 / 自举 / 输入 / 多屏 / 提权等常见故障的定位与处置。

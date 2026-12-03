@@ -6,7 +6,7 @@
 
 ## 这个项目是什么
 
-一个 Windows 桌面控制的 skill，同时是自带 MCP server 的独立 runtime：截图、鼠标、键盘、应用启动、窗口与显示器映射、剪贴板，共 26 个工具（逐个见「暴露的 MCP 工具」）。给 agent 的入口是 `SKILL.md`。
+一个 Windows 桌面控制的 skill，同时是自带 MCP server 的独立 runtime：截图、鼠标、键盘、应用启动、窗口与显示器映射、剪贴板，共 27 个工具（逐个见「暴露的 MCP 工具」）。给 agent 的入口是 `SKILL.md`。
 
 跟同类实现的差别在两处：
 
@@ -44,7 +44,7 @@
 
 ## 暴露的 MCP 工具
 
-共 26 个（`teach_*` 系列在当前 CLI host 下不注册）：
+共 27 个（`teach_*` 系列在当前 CLI host 下不注册）：
 
 | 分类 | 工具 |
 | --- | --- |
@@ -52,7 +52,7 @@
 | 截图 | `screenshot`、`zoom` |
 | 鼠标 | `left_click`、`double_click`、`triple_click`、`right_click`、`middle_click`、`left_click_drag`、`mouse_move`、`scroll`、`left_mouse_down`、`left_mouse_up`、`cursor_position` |
 | 键盘 | `type`、`key`、`hold_key` |
-| 应用与窗口 | `open_application`、`switch_display`、`wait` |
+| 应用与窗口 | `open_application`、`list_windows`、`switch_display`、`wait` |
 | 剪贴板 | `read_clipboard`、`write_clipboard` |
 | 批处理 | `computer_batch` |
 
@@ -123,7 +123,7 @@ ARCHITECTURE.md        # 源码分层、调用链、不可破的不变式（维�
 SKILL.md               # 技能入口指引（使用 skill 的 agent 先读这个）
 README.md              # 本文件
 references/
-  tools.md             # 26 个 MCP 工具的完整参数与错误码
+  tools.md             # 27 个 MCP 工具的完整参数与错误码
   runtime.md           # 环境变量、helper 子命令、自举机制、数据落点
   troubleshooting.md   # 常见故障定位与处置
 project/

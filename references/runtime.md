@@ -8,7 +8,7 @@
 
 ```text
 SKILL.md                           # 技能入口（agent 先读这个）
-references/tools.md                # 26 个工具的完整参数与返回结构
+references/tools.md                # 27 个工具的完整参数与返回结构
 references/runtime.md              # 本文件
 references/troubleshooting.md      # 常见故障的定位与处置
 project/package.json               # "type": "module" + 项目根锚点
@@ -207,6 +207,7 @@ node <skill目录>/project/dist/cli.js call open_application --app Notepad
 | `open_app` | `bundleId` | `true` |
 | `read_clipboard` | — | 字符串 |
 | `write_clipboard` | `text` | `true` |
+| `list_windows` | `bundleId?`（省略则全部） | `[{title, bundleId, displayName, minimized, bounds}]`（只读，含最小化窗口；配合 `open_application.window_title` 使用） |
 | `resolve_target_window` | `bundleId`、`windowTitle?`（子串，大小写不敏感） | `{hwnd, title, pid, elevated, selfElevated, clientOriginX/Y, clientWidth, clientHeight, windowBounds, windowTitle}`（后台模式：按 normcase exe 路径 + 可选标题子串找最上可见窗口；最小化窗口以 `SW_SHOWNOACTIVATE` 无焦点恢复；无匹配窗口报错并给出标题过滤值） |
 | `window_screenshot` | `bundleId`、`region?{x,y,width,height}`（客户区像素）、`targetWidth?`、`targetHeight?` | `{base64, width, height, displayWidth/Height=客户区尺寸, originX/Y=客户区原点, clientWidth/Height, clientOriginX/Y, windowBounds, source: "printwindow"\|"wgc", region?}`（PrintWindow `PW_CLIENTONLY\|PW_RENDERFULLCONTENT`；全黑帧自动尝试 WGC 兜底，可选包 `windows-capture` 未安装则在错误里说明。DPI 虚拟化窗口的 PrintWindow 只按逻辑尺寸绘制到物理位图左上角，runtime 会检测黑色留白并把内容拉伸到整个物理客户区，保证图像像素与 `_msg_scale` 的消息坐标同帧。带 `region` 的裁剪图仍报告整个客户区的 `displayWidth/Height`，**不得作为坐标锚点**） |
 | `window_click` | `bundleId`、`x`、`y`（客户区像素）、`button`、`count`、`modifiers?` | `true`（PostMessage 投到坐标处最深子控件；第 2/3 次连击发 `WM_xBUTTONDBLCLK`；修饰键先 KEYDOWN 后 KEYUP） |
@@ -217,8 +218,8 @@ node <skill目录>/project/dist/cli.js call open_application --app Notepad
 | `window_drag` | `bundleId`、`from?{x,y}`（缺省取客户区中心）、`to{x,y}` | `true`（MOVE→DOWN→插值 MOVE→UP，全程同一子控件） |
 | `window_move` | `bundleId`、`x`、`y` | `true`（`WM_MOUSEMOVE` 悬停） |
 | `window_mouse_down` / `window_mouse_up` | `bundleId`、`x?`、`y?`（缺省客户区中心） | `true` |
-| `uia_invoke` | `bundleId`、`x`、`y`（客户区像素）、`windowTitle?` | `true`（UI Automation 默认动作：Invoke / DoDefaultAction / Select / Toggle；只遍历目标窗口自己的 UIA 树，遮挡免疫；需可选依赖 `comtypes`） |
-| `uia_set_value` | `bundleId`、`x`、`y`（客户区像素）、`text`、`windowTitle?` | `true`（`ValuePattern.SetValue` / `LegacyIAccessible.SetValue`，整段替换控件值；需 `comtypes`） |
+| `uia_invoke` | `bundleId`、`x`、`y`（客户区像素）、`windowTitle?`、`action?`（`default`\|`invoke`\|`select`\|`expand`\|`collapse`\|`toggle`） | `true`（UI Automation 动作；只遍历目标窗口自己的 UIA 树，遮挡免疫；需可选依赖 `comtypes`） |
+| `uia_set_value` | `bundleId`、`x`、`y`（客户区像素）、`text`、`windowTitle?`、`append?` | `true`（`ValuePattern.SetValue` / `LegacyIAccessible.SetValue`；`append` 先读 `CurrentValue` 再拼接，否则整段替换；需 `comtypes`） |
 
 ### 显示器对象
 

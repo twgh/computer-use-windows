@@ -165,11 +165,21 @@ async function ensureBootstrapped(): Promise<void> {
 
 export async function callPythonHelper<T>(command: string, payload: Record<string, unknown> = {}): Promise<T> {
   await ensureBootstrapped()
-  const { code, stdout, stderr } = await execFileNoThrow(
+  // A hung target app must not leave the helper (and the MCP call) waiting
+  // forever: UIA cross-process walks are the slow path, WGC capture the other.
+  const timeoutMs = command.startsWith('uia_') ? 10_000 : 30_000
+  const { code, stdout, stderr, timedOut } = await execFileNoThrow(
     pythonBinPath(),
     [helperPath, command, '--payload', JSON.stringify(payload)],
-    { useCwd: false, env: pythonEnv() },
+    { useCwd: false, env: pythonEnv(), timeoutMs },
   )
+
+  if (timedOut) {
+    throw new Error(
+      `Python helper ${command} timed out after ${timeoutMs}ms — the target ` +
+        `application may be hung or its UI Automation tree unresponsive.`,
+    )
+  }
 
   if (code !== 0 && !stdout.trim()) {
     throw new Error(stderr || `Python helper ${command} failed with code ${code}`)

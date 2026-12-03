@@ -740,6 +740,53 @@ def enum_windows() -> list[dict[str, Any]]:
     return windows
 
 
+def list_windows(bundle_id: str | None = None) -> list[dict[str, Any]]:
+    """Visible windows (including MINIMIZED ones) of one app, or of all apps.
+
+    Exists so the model can discover the titles to pass as
+    `open_application.window_title`: `enum_windows` drops minimized/title-less
+    windows, which is right for app discovery but hides a second notepad that
+    happens to be minimized.
+    """
+    wanted = os.path.normcase(str(bundle_id).strip()) if bundle_id else None
+    windows: list[dict[str, Any]] = []
+
+    def callback(hwnd: int, _lparam: int) -> bool:
+        if not win32gui.IsWindowVisible(hwnd):
+            return True
+        title = win32gui.GetWindowText(hwnd) or ""
+        if not title.strip():
+            return True
+        path = get_process_path(resolve_window_pid(hwnd))
+        if not path:
+            return True
+        normalized = os.path.normcase(path)
+        if wanted and normalized != wanted:
+            return True
+        left, top, right, bottom = win32gui.GetWindowRect(hwnd)
+        if right - left <= 1 or bottom - top <= 1:
+            return True
+        windows.append(
+            {
+                "title": title,
+                "bundleId": normalized,
+                "displayName": display_name_from_path(path, "app"),
+                "minimized": bool(win32gui.IsIconic(hwnd)),
+                "bounds": {
+                    "x": int(left),
+                    "y": int(top),
+                    "width": int(right - left),
+                    "height": int(bottom - top),
+                },
+            }
+        )
+        return True
+
+    win32gui.EnumWindows(callback, None)
+    windows.sort(key=lambda item: (item["displayName"].lower(), item["title"].lower()))
+    return windows
+
+
 def process_identity(path: str | None, pid: int) -> str:
     if path:
         return os.path.normcase(path)
@@ -2207,67 +2254,110 @@ def _uia_try(element: Any, UIA: Any, pattern_id: int, interface: Any, method: st
         return False
 
 
-def _uia_set_value_element(element: Any, UIA: Any, text: str) -> bool:
-    if _uia_try(element, UIA, UIA.UIA_ValuePatternId, UIA.IUIAutomationValuePattern, "SetValue", text):
-        return True
-    if _uia_try(
-        element,
-        UIA,
-        UIA.UIA_LegacyIAccessiblePatternId,
-        UIA.IUIAutomationLegacyIAccessiblePattern,
-        "SetValue",
-        text,
-    ):
-        return True
-    return False
+_UIA_ACTIONS = ("default", "invoke", "select", "expand", "collapse", "toggle")
 
 
-def uia_invoke(bundle_id: str, x: int, y: int, window_title: str | None = None) -> None:
-    """Invoke the control at client px (x, y) via UI Automation.
-
-    Walks up from the deepest element (a WPF button's text block is its own
-    element). InvokePattern is tried across the WHOLE chain first: the deepest
-    text element often exposes LegacyIAccessiblePattern with a no-op
-    DoDefaultAction, which must not shadow the button's real Invoke one level
-    up.
-    """
-    target = resolve_target_window(bundle_id, window_title)
-    _ensure_input_can_reach_window(target["hwnd"])
-    automation, UIA = _uia_automation()
-    chain = []
+def _uia_chain(automation: Any, target: dict[str, Any], x: int, y: int) -> list[Any]:
+    chain: list[Any] = []
     node = _uia_element_at(target, x, y)
     for _ in range(8):
         if node is None:
             break
         chain.append(node)
         node = _uia_parent(automation, node)
+    return chain
+
+
+def _uia_first(chain: list[Any], UIA: Any, pattern_id: int, interface: Any, method: str) -> bool:
     for node in chain:
-        if _uia_try(node, UIA, UIA.UIA_InvokePatternId, UIA.IUIAutomationInvokePattern, "Invoke"):
-            return
-    for node in chain:
-        if _uia_try(
-            node,
+        if _uia_try(node, UIA, pattern_id, interface, method):
+            return True
+    return False
+
+
+def uia_invoke(
+    bundle_id: str,
+    x: int,
+    y: int,
+    window_title: str | None = None,
+    action: str = "default",
+) -> None:
+    """Invoke the control at client px (x, y) via UI Automation.
+
+    `action` picks the pattern: `default` (Invoke → Select → Toggle → Legacy
+    DoDefaultAction) or one of `invoke` / `select` / `expand` / `collapse` /
+    `toggle`. Invoke is tried across the WHOLE chain first in the default path:
+    the deepest text element often exposes LegacyIAccessiblePattern with a
+    no-op DoDefaultAction, which must not shadow the button's real Invoke one
+    level up.
+    """
+    if action not in _UIA_ACTIONS:
+        raise ValueError(f"Unsupported UIA action: {action}")
+    target = resolve_target_window(bundle_id, window_title)
+    _ensure_input_can_reach_window(target["hwnd"])
+    automation, UIA = _uia_automation()
+    chain = _uia_chain(automation, target, x, y)
+
+    if action == "invoke":
+        ok = _uia_first(
+            chain, UIA, UIA.UIA_InvokePatternId, UIA.IUIAutomationInvokePattern, "Invoke"
+        )
+    elif action == "select":
+        ok = _uia_first(
+            chain,
             UIA,
             UIA.UIA_SelectionItemPatternId,
             UIA.IUIAutomationSelectionItemPattern,
             "Select",
-        ):
-            return
-        if _uia_try(node, UIA, UIA.UIA_TogglePatternId, UIA.IUIAutomationTogglePattern, "Toggle"):
-            return
-    for node in chain:
-        if _uia_try(
-            node,
+        )
+    elif action == "expand":
+        ok = _uia_first(
+            chain,
             UIA,
-            UIA.UIA_LegacyIAccessiblePatternId,
-            UIA.IUIAutomationLegacyIAccessiblePattern,
-            "DoDefaultAction",
-        ):
-            return
-    raise RuntimeError(
-        "No invokable UI Automation element at that point. The control may not "
-        "expose Invoke/DoDefaultAction/Select/Toggle — use foreground mode for it."
-    )
+            UIA.UIA_ExpandCollapsePatternId,
+            UIA.IUIAutomationExpandCollapsePattern,
+            "Expand",
+        )
+    elif action == "collapse":
+        ok = _uia_first(
+            chain,
+            UIA,
+            UIA.UIA_ExpandCollapsePatternId,
+            UIA.IUIAutomationExpandCollapsePattern,
+            "Collapse",
+        )
+    elif action == "toggle":
+        ok = _uia_first(
+            chain, UIA, UIA.UIA_TogglePatternId, UIA.IUIAutomationTogglePattern, "Toggle"
+        )
+    else:  # default
+        ok = (
+            _uia_first(
+                chain, UIA, UIA.UIA_InvokePatternId, UIA.IUIAutomationInvokePattern, "Invoke"
+            )
+            or _uia_first(
+                chain,
+                UIA,
+                UIA.UIA_SelectionItemPatternId,
+                UIA.IUIAutomationSelectionItemPattern,
+                "Select",
+            )
+            or _uia_first(
+                chain, UIA, UIA.UIA_TogglePatternId, UIA.IUIAutomationTogglePattern, "Toggle"
+            )
+            or _uia_first(
+                chain,
+                UIA,
+                UIA.UIA_LegacyIAccessiblePatternId,
+                UIA.IUIAutomationLegacyIAccessiblePattern,
+                "DoDefaultAction",
+            )
+        )
+    if not ok:
+        raise RuntimeError(
+            f"No UI Automation element at that point supports the '{action}' "
+            "action — the control may not expose that pattern; use foreground mode."
+        )
 
 
 def uia_set_value(
@@ -2276,23 +2366,41 @@ def uia_set_value(
     y: int,
     text: str,
     window_title: str | None = None,
+    append: bool = False,
 ) -> None:
-    """REPLACE the value of the control at client px (x, y) via UIA.
+    """Set (or append to) the value of the control at client px (x, y).
 
-    ValuePattern.SetValue has no notion of a caret: this replaces the whole
-    field rather than typing at the cursor. That is the honest semantic for
-    WPF/XAML inputs, which the message channel cannot reach at all.
+    ValuePattern.SetValue has no caret: this replaces the whole field unless
+    `append` is set, in which case CurrentValue is read first and the text is
+    concatenated. That is the honest semantic for WPF/XAML inputs, which the
+    message channel cannot reach at all.
     """
     target = resolve_target_window(bundle_id, window_title)
     _ensure_input_can_reach_window(target["hwnd"])
     automation, UIA = _uia_automation()
-    node = _uia_element_at(target, x, y)
-    for _ in range(8):
-        if node is None:
-            break
-        if _uia_set_value_element(node, UIA, str(text or "")):
-            return
-        node = _uia_parent(automation, node)
+    chain = _uia_chain(automation, target, x, y)
+    payload = str(text or "")
+
+    for pattern_id, interface in (
+        (UIA.UIA_ValuePatternId, UIA.IUIAutomationValuePattern),
+        (UIA.UIA_LegacyIAccessiblePatternId, UIA.IUIAutomationLegacyIAccessiblePattern),
+    ):
+        for node in chain:
+            try:
+                pattern = node.GetCurrentPattern(pattern_id).QueryInterface(interface)
+            except Exception:
+                continue
+            value = payload
+            if append:
+                try:
+                    value = str(pattern.CurrentValue or "") + payload
+                except Exception:
+                    value = payload
+            try:
+                pattern.SetValue(value)
+                return
+            except Exception:
+                continue
     raise RuntimeError(
         "The control at that point does not expose ValuePattern/"
         "LegacyIAccessible SetValue — use the message channel (`type`) or "
@@ -2665,6 +2773,9 @@ def main() -> int:
             write_clipboard(str(payload.get("text") or ""))
             json_output({"ok": True, "result": True})
             return 0
+        if command == "list_windows":
+            json_output({"ok": True, "result": list_windows(payload.get("bundleId"))})
+            return 0
         if command == "resolve_target_window":
             json_output(
                 {
@@ -2779,6 +2890,7 @@ def main() -> int:
                 int(payload["x"]),
                 int(payload["y"]),
                 payload.get("windowTitle"),
+                str(payload.get("action") or "default"),
             )
             json_output({"ok": True, "result": True})
             return 0
@@ -2789,6 +2901,7 @@ def main() -> int:
                 int(payload["y"]),
                 str(payload.get("text") or ""),
                 payload.get("windowTitle"),
+                bool(payload.get("append")),
             )
             json_output({"ok": True, "result": True})
             return 0

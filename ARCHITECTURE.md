@@ -38,7 +38,7 @@ project/src/
   vendor/computer-use-mcp/  # 平台无关的工具与门控框架
     mcpServer.ts            # MCP server 工厂 + bindSessionContext
     toolCalls.ts            # handleToolCall：全部门控在此，早于任何 executor 调用
-    tools.ts                # 26 个工具的 schema 与描述（含 set_background_mode 运行时开关）
+    tools.ts                # 27 个工具的 schema 与描述（含 set_background_mode / list_windows）
     coordinateFrame.ts      # 坐标规则文案 + 坐标帧校验
     imageResize.ts          # 视觉预算缩放
     pixelCompare.ts         # 点击前像素陈旧校验

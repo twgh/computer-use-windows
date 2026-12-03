@@ -316,6 +316,12 @@ export function buildComputerUseTools(
             description:
               "Background mode only: invoke the control through UI Automation instead of posting a mouse message. Use for WPF/XAML apps that ignore posted input. Requires `comtypes` in the runtime venv; only left single clicks map to a default action.",
           },
+          uia_action: {
+            type: "string",
+            enum: ["default", "invoke", "select", "expand", "collapse", "toggle"],
+            description:
+              "With via_uia: which UI Automation pattern to use. default = Invoke → Select → Toggle → DoDefaultAction; expand/collapse drive combo boxes and tree nodes, select drives list/table rows.",
+          },
         },
         required: ["coordinate"],
       },
@@ -401,7 +407,12 @@ export function buildComputerUseTools(
             minItems: 2,
             maxItems: 2,
             description:
-              "Required with via_uia: [x, y] of the target control, read off the last window screenshot. UI Automation replaces that control's value.",
+              "With via_uia: [x, y] of the target control, read off the last window screenshot. Optional when a previous mouse_move/click on the control already set the background pointer position.",
+          },
+          append: {
+            type: "boolean",
+            description:
+              "With via_uia: append to the control's current value instead of replacing it (reads CurrentValue, then SetValue(current + text)). Still no caret semantics.",
           },
         },
         required: ["text"],
@@ -507,6 +518,23 @@ export function buildComputerUseTools(
           },
         },
         required: ["app"],
+      },
+    },
+
+    {
+      name: "list_windows",
+      description:
+        "List the visible windows (including minimized ones) of granted applications. Read-only: no input, no screenshots. Use it to discover the exact title to pass as open_application.window_title when an app has several windows.",
+      inputSchema: {
+        type: "object" as const,
+        properties: {
+          app: {
+            type: "string",
+            description:
+              "Optional display name or bundle id. Omit to list every granted app's windows.",
+          },
+        },
+        required: [],
       },
     },
 

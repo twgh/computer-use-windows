@@ -26,6 +26,7 @@ import {
 import { finalizeToolResult } from "../../project/dist/runtime.js";
 import { buildComputerUseTools } from "../../project/dist/vendor/computer-use-mcp/tools.js";
 import { venvCreationFailure } from "../../project/dist/computer-use/pythonBridge.js";
+import { execFileNoThrow } from "../../project/dist/lib/execFileNoThrow.js";
 
 const grant = (displayName, bundleId, tier = "full") => ({
   displayName,
@@ -406,8 +407,9 @@ test("background mode switches the coordinate story and the gate text", () => {
 
   const caps = { screenshotFiltering: "none", platform: "win32" };
   const bgTools = buildComputerUseTools(caps, "pixels", undefined, true);
-  assert.equal(bgTools.length, 26, "background mode must not change the tool set");
+  assert.equal(bgTools.length, 27, "background mode must not change the tool set");
   assert.ok(bgTools.some((tool) => tool.name === "set_background_mode"));
+  assert.ok(bgTools.some((tool) => tool.name === "list_windows"));
   const byName = Object.fromEntries(bgTools.map((tool) => [tool.name, tool]));
   assert.match(byName.screenshot.description, /target window/);
   assert.match(byName.open_application.description, /Select the target window/);
@@ -418,11 +420,17 @@ test("background mode switches the coordinate story and the gate text", () => {
     byName.left_click.inputSchema.properties.via_uia,
     "left_click exposes the explicit UI Automation channel",
   );
+  assert.deepEqual(
+    byName.left_click.inputSchema.properties.uia_action.enum,
+    ["default", "invoke", "select", "expand", "collapse", "toggle"],
+  );
   assert.ok(
     byName.type.inputSchema.properties.via_uia &&
-      byName.type.inputSchema.properties.coordinate,
-    "type exposes via_uia + coordinate",
+      byName.type.inputSchema.properties.coordinate &&
+      byName.type.inputSchema.properties.append,
+    "type exposes via_uia + coordinate + append",
   );
+  assert.ok(byName.list_windows, "list_windows is registered");
   assert.match(byName.left_click.description, /target window must be selected/);
   assert.doesNotMatch(byName.left_click.description, /frontmost application/);
   assert.match(byName.switch_display.description, /Not available in background mode/);
@@ -481,4 +489,18 @@ test("zoomRegionToClient subtracts the client origin; foreground variant keeps i
   assert.equal(client.h, physical.h);
   // Foreground behaviour is unchanged: screen-space output, origin folded in.
   assert.equal(physical.x, (720 * demoShot.displayWidth) / demoShot.width + demoShot.originX);
+});
+
+test("execFileNoThrow reports a timeout instead of hanging", async () => {
+  // A hung target app must not leave the helper (and the MCP call) waiting
+  // forever; the bridge now kills it and surfaces "timed out" explicitly.
+  const started = Date.now();
+  const result = await execFileNoThrow(
+    process.execPath,
+    ["-e", "setTimeout(() => {}, 5000)"],
+    { timeoutMs: 300 },
+  );
+  assert.equal(result.timedOut, true);
+  assert.notEqual(result.code, 0);
+  assert.ok(Date.now() - started < 4000, "the child must be killed, not awaited");
 });

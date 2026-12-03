@@ -131,10 +131,10 @@ test("initialize carries instructions naming request_access as the prerequisite"
   assert.match(instructions, /Never apply any conversion/);
 });
 
-test("tools/list exposes all 26 tools", async () => {
+test("tools/list exposes all 27 tools", async () => {
   const list = await rpc("tools/list", {});
   const names = list.result.tools.map((tool) => tool.name);
-  assert.equal(names.length, 26, `got ${names.length}: ${names.join(", ")}`);
+  assert.equal(names.length, 27, `got ${names.length}: ${names.join(", ")}`);
   for (const expected of [
     "request_access",
     "list_granted_applications",

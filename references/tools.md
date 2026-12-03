@@ -2,7 +2,7 @@
 
 本文件是 `SKILL.md` 的深度参考：逐个工具的参数与返回结构、`computer_batch` 动作 schema、错误码表。
 
-共 26 个工具。`teach_step` / `teach_batch` / `request_teach_access` 仅在 capabilities 带 `teachMode` 时注册，当前 CLI host 未开启，因此不可用。
+共 27 个工具。`teach_step` / `teach_batch` / `request_teach_access` 仅在 capabilities 带 `teachMode` 时注册，当前 CLI host 未开启，因此不可用。
 
 ## 通用约定
 
@@ -125,7 +125,7 @@
 | `middle_click` | 是 | `full` |
 | `mouse_move` | 无该参数 | 任意（含 `read`） |
 
-- `left_click` 额外支持 `via_uia`（仅后台模式）：对坐标处的控件走 UI Automation 默认动作（Invoke / DoDefaultAction / Select / Toggle），用于 WPF/XAML 等不消费投递消息的应用；需要 runtime venv 安装可选依赖 `comtypes`。只支持左键单击（默认动作），双击/右键等仍走消息通道。
+- `left_click` 额外支持 `via_uia`（仅后台模式）：对坐标处的控件走 UI Automation 默认动作（Invoke / DoDefaultAction / Select / Toggle），用于 WPF/XAML 等不消费投递消息的应用；需要 runtime venv 安装可选依赖 `comtypes`。只支持左键单击（默认动作），双击/右键等仍走消息通道。可配 `uia_action` 指定 Pattern：`default` / `invoke` / `select` / `expand` / `collapse` / `toggle`（下拉、树节点、列表行的选择/展开/折叠）。
 - `mouse_move`：移动光标但不点击，可用于触发 hover 状态。后台模式只向目标窗口投递 `WM_MOUSEMOVE` 并记住该位置，**不移动用户的真实光标**。
 - `left_click_drag`：必需 `coordinate`（终点），可选 `start_coordinate`（起点）。省略起点时从当前光标位置开始拖；后台模式从最后一次 `mouse_move` / 点击 / 滚动的位置开始。终点要求 `full` tier。
 - `scroll`：必需 `coordinate`、`scroll_direction`（`up` / `down` / `left` / `right`）、`scroll_amount`（整数 0–100，即滚动刻度数）。
@@ -167,8 +167,9 @@ Windows 特例：桌面窗口归属 `explorer.exe`（显示名可能是「Window
 | --- | --- | --- | --- |
 | `text` | `string` | 是 | 要输入的文本 |
 | `encoding` | `"auto"` \| `"utf16"` \| `"mbcs"` | 否 | 仅后台模式：`WM_CHAR` 的编码。`auto`（默认）按窗口类探测；`utf16` 强制 UTF-16 码点；`mbcs` 强制 ANSI 代码页字节流。同一应用的不同控件可能不一致，按目标控件按次选择。优先级：本参数 > `COMPUTER_USE_TEXT_ENCODING` > `auto`；前台模式忽略 |
-| `via_uia` | `boolean` | 否 | 仅后台模式：改用 UI Automation 的 `ValuePattern.SetValue` 设置控件值，用于 WPF/XAML 等不消费 `WM_CHAR` 的应用；需同时给 `coordinate`，且 runtime venv 需安装可选依赖 `comtypes`。**整段替换**控件值，不是光标处输入 |
-| `coordinate` | `[x, y]` | 否 | 配合 `via_uia`：目标控件在最近一次窗口截图中的位置 |
+| `via_uia` | `boolean` | 否 | 仅后台模式：改用 UI Automation 的 `ValuePattern.SetValue` 设置控件值，用于 WPF/XAML 等不消费 `WM_CHAR` 的应用；需 `coordinate` 或先前的 `mouse_move`/点击位置，且 runtime venv 需安装可选依赖 `comtypes`。**整段替换**控件值，不是光标处输入 |
+| `coordinate` | `[x, y]` | 否 | 配合 `via_uia`：目标控件在最近一次窗口截图中的位置；省略时复用 `mouse_move`/点击留下的后台指针位置 |
+| `append` | `boolean` | 否 | 配合 `via_uia`：读取控件当前值后追加，而不是整段替换；仍然没有光标语义 |
 
 - 输入到当前获得键盘焦点的位置（不指定目标应用）。后台模式投递到目标窗口内当前获焦的控件。
 - 支持换行（`\n` → Enter、`\t` → Tab）与任意 Unicode（中文、全角标点均正常），不经过 IME，与键盘布局无关。
@@ -226,6 +227,22 @@ Windows 特例：桌面窗口归属 `explorer.exe`（显示名可能是「Window
 3. 松匹配（**单向**）：已授权显示名包含输入，或输入等于 bundleId 的可执行文件名（去 `.exe`）—— 这样 `Notepad++` 能找到 `Notepad++ (64-bit x64)`、`pwsh` 能找到 `PowerShell 7`，与 `request_access` 的宽松解析对齐。反向包含是试过之后砍掉的：它会让 `Notepad++` 同时命中一个普通的 `Notepad` 授权，把唯一答案变成假歧义；
 4. 松匹配命中**多个** → 返回 `bad_args` 并列出候选，绝不静默挑一个（两者的 tier 与"用户以为批准了什么"可能不同）；
 5. 一个都不匹配 → 返回 `app_not_granted`，并把当前已授权的显示名列出来。旧文案在这里只会说「call request_access first」，而应用往往只是名字没对上，于是模型被推进重新授权的循环。
+
+### `list_windows`
+
+| 参数 | 类型 | 必需 | 说明 |
+| --- | --- | --- | --- |
+| `app` | `string` | 否 | 应用显示名或 bundle id；省略时列出所有已授权应用的窗口 |
+
+只读工具：不注入输入、不截图、**不获取桌面锁**（与 `request_access` / `list_granted_applications` / `release_lock` 同属 defer 集合）。返回单行 JSON：
+
+```json
+{"windows":[{"app":"...","title":"...","minimized":false,"bounds":{"x":0,"y":0,"width":800,"height":600}}],"note":"..."}
+```
+
+- 只包含当前会话白名单内的应用；未授权应用的窗口不会返回。
+- 包含**最小化**窗口（`enum_windows` 会跳过它们，这里单独实现），因为后台模式可以用 `SW_SHOWNOACTIVATE` 恢复。
+- 用途：把某条 `title` 的子串传给 `open_application.window_title`，精确绑定同一应用的多个窗口；比让模型猜标题可靠。
 
 ### `switch_display`
 

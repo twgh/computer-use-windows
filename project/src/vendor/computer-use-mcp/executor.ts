@@ -50,6 +50,15 @@ export interface TargetWindowInfo {
   clientHeight: number
 }
 
+/** One visible window as reported by `list_windows` (read-only discovery). */
+export interface WindowListEntry {
+  title: string
+  bundleId: string
+  displayName: string
+  minimized: boolean
+  bounds: { x: number; y: number; width: number; height: number }
+}
+
 /** Screenshot of the target window's client area, with its capture tier. */
 export interface WindowScreenshotResult extends ScreenshotResult {
   /** Which tier produced the image (`wgc` = Windows Graphics Capture fallback). */
@@ -158,6 +167,9 @@ export interface ComputerExecutor {
    *  `windowTitle` is an optional case-insensitive substring filter, so an app
    *  with several windows can be bound to a specific one. */
   resolveTargetWindow(bundleId: string, windowTitle?: string): Promise<TargetWindowInfo>
+  /** Visible windows (including minimized) of one app, or of every app when
+   *  `bundleId` is omitted. Read-only: used to discover `window_title` values. */
+  listWindows(bundleId?: string): Promise<WindowListEntry[]>
   /** Client-area capture; `region` (client px) crops before budget resize. */
   windowScreenshot(opts: {
     bundleId: string
@@ -210,14 +222,22 @@ export interface ComputerExecutor {
    *  Pure user-mode COM; needed for WPF/XAML apps that ignore posted messages.
    *  Throws when the optional `comtypes` package is missing or the control
    *  exposes no Invoke/DoDefaultAction pattern. */
-  uiaInvoke(bundleId: string, x: number, y: number, windowTitle?: string): Promise<void>
-  /** Explicit UIA channel: REPLACE the value of the control at CLIENT px
-   *  (x, y). ValuePattern has no caret, so this is not "type at cursor". */
+  uiaInvoke(
+    bundleId: string,
+    x: number,
+    y: number,
+    windowTitle?: string,
+    action?: 'default' | 'invoke' | 'select' | 'expand' | 'collapse' | 'toggle',
+  ): Promise<void>
+  /** Explicit UIA channel: set the value of the control at CLIENT px (x, y).
+   *  ValuePattern has no caret, so this REPLACES the field unless `append` is
+   *  true (read CurrentValue first, then concatenate). */
   uiaSetValue(
     bundleId: string,
     x: number,
     y: number,
     text: string,
     windowTitle?: string,
+    append?: boolean,
   ): Promise<void>
 }

@@ -269,6 +269,10 @@ export function createCliExecutor(opts: {
       return callPythonHelper('resolve_target_window', { bundleId, windowTitle })
     },
 
+    async listWindows(bundleId?: string) {
+      return callPythonHelper('list_windows', { bundleId })
+    },
+
     async windowScreenshot(opts): Promise<WindowScreenshotResult> {
       const resolved = await callPythonHelper<TargetWindowInfo>('resolve_target_window', {
         bundleId: opts.bundleId,
@@ -416,8 +420,15 @@ export function createCliExecutor(opts: {
       x: number,
       y: number,
       windowTitle?: string,
+      action?: 'default' | 'invoke' | 'select' | 'expand' | 'collapse' | 'toggle',
     ): Promise<void> {
-      await callPythonHelper('uia_invoke', { bundleId, x, y, windowTitle })
+      await callPythonHelper('uia_invoke', {
+        bundleId,
+        x,
+        y,
+        windowTitle,
+        action: action ?? 'default',
+      })
       await sleep(MOVE_SETTLE_MS)
     },
 
@@ -427,8 +438,16 @@ export function createCliExecutor(opts: {
       y: number,
       text: string,
       windowTitle?: string,
+      append?: boolean,
     ): Promise<void> {
-      await callPythonHelper('uia_set_value', { bundleId, x, y, text, windowTitle })
+      await callPythonHelper('uia_set_value', {
+        bundleId,
+        x,
+        y,
+        text,
+        windowTitle,
+        append: append === true,
+      })
     },
   }
 }

@@ -987,6 +987,7 @@ export function defersLockAcquire(toolName: string): boolean {
   return (
     toolName === "request_access" ||
     toolName === "list_granted_applications" ||
+    toolName === "list_windows" ||
     toolName === "release_lock" ||
     // A routing switch, not desktop usage: acquiring the lock as a side
     // effect would block (or be blocked by) the very session the caller is
@@ -2864,14 +2865,42 @@ async function handleClickVariant(
           "bad_args",
         );
       }
+      const UIA_ACTIONS = [
+        "default",
+        "invoke",
+        "select",
+        "expand",
+        "collapse",
+        "toggle",
+      ] as const;
+      const rawAction = args.uia_action;
+      if (
+        rawAction !== undefined &&
+        (typeof rawAction !== "string" ||
+          !(UIA_ACTIONS as readonly string[]).includes(rawAction))
+      ) {
+        return errorResult(
+          `"uia_action" must be one of: ${UIA_ACTIONS.join(", ")}.`,
+          "bad_args",
+        );
+      }
       await adapter.executor.uiaInvoke(
         overrides.backgroundTarget!.bundleId,
         x,
         y,
         overrides.backgroundTarget!.windowTitle,
+        (typeof rawAction === "string" ? rawAction : "default") as
+          | "default"
+          | "invoke"
+          | "select"
+          | "expand"
+          | "collapse"
+          | "toggle",
       );
       overrides.onBackgroundMousePosChanged?.({ x, y });
-      return okText("Invoked the control through UI Automation.");
+      return okText(
+        `Invoked the control through UI Automation (${typeof rawAction === "string" ? rawAction : "default"}).`,
+      );
     }
     await adapter.executor.windowClick(
       overrides.backgroundTarget!.bundleId,
@@ -2946,33 +2975,50 @@ async function handleType(
     // a point (UIA has no cursor to type at) and REPLACES the field value —
     // ValuePattern has no caret. Say so instead of pretending it types.
     if (args.via_uia === true) {
-      const coord = extractCoordinate(args);
-      if (coord instanceof Error) {
+      // coordinate is optional when a previous mouse_move/click already parked
+      // the background pointer on the control — that position is CLIENT px,
+      // so it must not go through scaleCoord again.
+      let point: { x: number; y: number } | undefined;
+      if (args.coordinate !== undefined) {
+        const coord = extractCoordinate(args);
+        if (coord instanceof Error) {
+          return errorResult(coord.message, "bad_args");
+        }
+        const display = await displayForCoordFrame(adapter, overrides, subGates);
+        point = scaleCoord(
+          coord[0],
+          coord[1],
+          overrides.coordinateMode,
+          display,
+          overrides.lastScreenshot,
+          adapter.logger,
+        );
+      } else if (overrides.backgroundMousePos) {
+        point = { ...overrides.backgroundMousePos };
+      }
+      if (!point) {
         return errorResult(
-          "type via_uia needs coordinate [x, y] of the target control, read off " +
-            "the screenshot — UI Automation cannot discover the field without a point.",
+          "type via_uia needs coordinate [x, y] of the target control (or a " +
+            "previous mouse_move/click on it): UI Automation cannot discover " +
+            "the field without a point.",
           "bad_args",
         );
       }
-      const display = await displayForCoordFrame(adapter, overrides, subGates);
-      const point = scaleCoord(
-        coord[0],
-        coord[1],
-        overrides.coordinateMode,
-        display,
-        overrides.lastScreenshot,
-        adapter.logger,
-      );
+      const append = args.append === true;
       await adapter.executor.uiaSetValue(
         overrides.backgroundTarget!.bundleId,
         point.x,
         point.y,
         text,
         overrides.backgroundTarget!.windowTitle,
+        append,
       );
       return okText(
-        `Set the control value through UI Automation (${text.length} character(s)). ` +
-          "UI Automation replaces the field's previous value; it does not type at a caret.",
+        `Set the control value through UI Automation (${text.length} character(s))` +
+          (append ? " appended to the current value. " : ". ") +
+          (append
+            ? "UI Automation still has no caret; the text was concatenated to the field's current value."
+            : "UI Automation replaces the field's previous value; it does not type at a caret."),
       );
     }
     await adapter.executor.windowType(
@@ -3622,6 +3668,59 @@ async function handleSwitchDisplay(
   return okText(
     `Switched to monitor "${labels.get(target.displayId)}". Call screenshot to see it.`,
   );
+}
+
+/**
+ * `list_windows` — read-only discovery of visible windows (including
+ * minimized) for the granted apps, so the model can choose
+ * `open_application.window_title` instead of guessing a title.
+ */
+async function handleListWindows(
+  adapter: ComputerUseHostAdapter,
+  args: Record<string, unknown>,
+  overrides: ComputerUseOverrides,
+): Promise<CuCallToolResult> {
+  let bundleId: string | undefined;
+  const app = args.app;
+  if (app !== undefined) {
+    if (typeof app !== "string") {
+      return errorResult('"app" must be a string.', "bad_args");
+    }
+    const resolution = resolveGrantedApp(app, overrides.allowedApps);
+    if (resolution.kind === "ambiguous") {
+      const names = resolution.grants.map((g) => `"${g.displayName}"`).join(", ");
+      return errorResult(
+        `"${app}" matches ${resolution.grants.length} granted applications ` +
+          `(${names}). Pass one of those display names exactly, or the bundleId.`,
+        "bad_args",
+      );
+    }
+    if (resolution.kind === "none") {
+      return errorResult(
+        `"${app}" does not match any granted application in this session. ` +
+          `Call request_access first.`,
+        "app_not_granted",
+      );
+    }
+    bundleId = resolution.grant.bundleId;
+  }
+
+  const rows = await adapter.executor.listWindows(bundleId);
+  const allowed = new Set(overrides.allowedApps.map((grant) => grant.bundleId));
+  const windows = rows
+    .filter((row) => allowed.has(row.bundleId))
+    .map((row) => ({
+      app: row.displayName,
+      title: row.title,
+      minimized: row.minimized,
+      bounds: row.bounds,
+    }));
+  return okJson({
+    windows,
+    note:
+      "Pass a title substring to open_application.window_title to bind one of " +
+      "them; omit it to take the app's topmost window.",
+  });
 }
 
 function handleListGrantedApplications(
@@ -4338,6 +4437,9 @@ async function dispatchAction(
 
     case "list_granted_applications":
       return handleListGrantedApplications(overrides);
+
+    case "list_windows":
+      return handleListWindows(adapter, a, overrides);
 
     case "set_background_mode":
       return handleSetBackgroundMode(a, overrides, subGates);
