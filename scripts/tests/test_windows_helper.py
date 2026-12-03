@@ -34,6 +34,18 @@ MOUSEEVENTF_WHEEL = 0x0800
 MOUSEEVENTF_HWHEEL = 0x1000
 
 
+def mbcs_units(text: str) -> list[int]:
+    """Mirror window_type()'s ANSI path: one MBCS byte per WM_CHAR.
+
+    The helper encodes with errors="replace", so the expectation must too:
+    GitHub's en-US runner has an ANSI code page that cannot represent CJK,
+    where a bare "中".encode("mbcs") raises UnicodeEncodeError. The byte-per-
+    message shape (and therefore the UTF-16-on-ANSI regression) stays covered
+    on any code page.
+    """
+    return [byte for ch in text for byte in ch.encode("mbcs", errors="replace")]
+
+
 class TestRegistryPathExpansion(unittest.TestCase):
     """A grant is matched against the live process image path, which is always
     fully expanded — an unexpanded registry value can never equal it."""
@@ -605,7 +617,7 @@ class TestWindowTypeEncoding(unittest.TestCase):
     def test_ansi_window_receives_mbcs_bytes(self):
         self._stub(False)
         wh.window_type("app", "中")
-        self.assertEqual(self._chars(), list("中".encode("mbcs")))
+        self.assertEqual(self._chars(), mbcs_units("中"))
 
     def test_unicode_window_receives_utf16_units(self):
         self._stub(True)
@@ -628,7 +640,7 @@ class TestWindowTypeEncoding(unittest.TestCase):
         # "auto" probe lies there, so the override must win over the probe.
         self._stub(True)
         wh.window_type("app", "中", "mbcs")
-        self.assertEqual(self._chars(), list("中".encode("mbcs")))
+        self.assertEqual(self._chars(), mbcs_units("中"))
 
     def test_encoding_override_forces_utf16_on_ansi_window(self):
         self._stub(False)
@@ -640,7 +652,7 @@ class TestWindowTypeEncoding(unittest.TestCase):
         # the MBCS byte stream for the CJK part plus plain ASCII for "OK".
         self._stub(False)
         wh.window_type("app", "中文OK")
-        expected = list("中文".encode("mbcs")) + [0x4F, 0x4B]
+        expected = mbcs_units("中文") + [0x4F, 0x4B]
         self.assertEqual(self._chars(), expected)
 
 
